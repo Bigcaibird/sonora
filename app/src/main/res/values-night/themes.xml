@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Sonora" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/car_bg</item>
+        <!-- Use light neutral status bar on 820A where SystemUI clock icons stay dark -->
+        <item name="android:statusBarColor">#1E2430</item>
+        <item name="android:navigationBarColor">@color/car_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:textColor">@color/car_text</item>
+        <item name="android:textColorPrimary">@color/car_text</item>
+        <item name="android:textColorSecondary">@color/car_text_2</item>
+        <item name="colorAccent">@color/brand_coral</item>
+    </style>
+</resources>

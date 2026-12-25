@@ -1,0 +1,306 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/car_bg"
+    android:orientation="horizontal"
+    android:paddingHorizontal="34dp"
+    android:paddingVertical="20dp">
+
+    <!-- Left driver-side panel sized cleanly for 1280x720dp (1.5x scaled on 1920x1080 820A) -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="0.94"
+        android:gravity="center_vertical"
+        android:orientation="vertical"
+        android:paddingEnd="30dp">
+
+        <!-- Large centered square album cover (220dp = 330px on 820A) -->
+        <ImageView
+            android:id="@+id/ivNpCover"
+            android:layout_width="220dp"
+            android:layout_height="220dp"
+            android:layout_gravity="center_horizontal"
+            android:background="@drawable/bg_card_selected"
+            android:scaleType="centerCrop" />
+
+        <!-- Track title + artist + badges -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvNpTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="未在播放"
+                    android:textColor="@color/car_text"
+                    android:textSize="22sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvNpArtist"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="从推荐或歌单选择歌曲开始收听"
+                    android:textColor="@color/car_text_2"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvNpSource"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_pill"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="5dp"
+                android:text="Sonora"
+                android:textColor="@color/car_text_2"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvNpQuality"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_pill"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="5dp"
+                android:text="SQ 无损"
+                android:textColor="@color/car_text_2"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Progress bar -->
+        <SeekBar
+            android:id="@+id/seekNp"
+            android:layout_width="match_parent"
+            android:layout_height="34dp"
+            android:layout_marginTop="16dp"
+            android:max="1000"
+            android:progressTint="@color/car_accent"
+            android:thumbTint="@color/car_accent" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvNpCurTime"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="00:00"
+                android:textColor="@color/car_text_3"
+                android:textSize="13sp" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/tvNpDurTime"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="00:00"
+                android:textColor="@color/car_text_3"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- Large driver-friendly controls (54dp / 58dp / 70dp = 81px / 87px / 105px on 820A) -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/btnNpLike"
+                android:layout_width="54dp"
+                android:layout_height="54dp"
+                android:background="@drawable/bg_pill"
+                android:contentDescription="喜欢"
+                android:src="@drawable/ic_heart"
+                android:tint="@color/car_text_2" />
+
+            <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btnNpPrev"
+                android:layout_width="58dp"
+                android:layout_height="58dp"
+                android:background="@drawable/bg_pill"
+                android:contentDescription="上一曲"
+                android:src="@drawable/ic_prev"
+                android:tint="@color/car_text" />
+
+            <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btnNpPlay"
+                android:layout_width="70dp"
+                android:layout_height="70dp"
+                android:background="@drawable/bg_circle_accent"
+                android:contentDescription="播放暂停"
+                android:src="@drawable/ic_play"
+                android:tint="@color/car_accent_fg" />
+
+            <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btnNpNext"
+                android:layout_width="58dp"
+                android:layout_height="58dp"
+                android:background="@drawable/bg_pill"
+                android:contentDescription="下一曲"
+                android:src="@drawable/ic_next"
+                android:tint="@color/car_text" />
+
+            <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/btnNpMode"
+                android:layout_width="54dp"
+                android:layout_height="54dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="center"
+                android:text="循环"
+                android:textColor="@color/car_text_2"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <View
+        android:layout_width="1dp"
+        android:layout_height="match_parent"
+        android:layout_marginVertical="16dp"
+        android:background="@color/car_border" />
+
+    <!-- Right full-height synced lyrics panel (scaled cleanly for 240dpi) -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1.06"
+        android:gravity="center_vertical"
+        android:orientation="vertical"
+        android:paddingStart="34dp"
+        android:paddingEnd="8dp">
+
+        <TextView
+            android:id="@+id/tvLyricPrev4"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:alpha="0.18"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/car_text_2"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/tvLyricPrev3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:alpha="0.34"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/car_text_2"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/tvLyricPrev2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="16dp"
+            android:alpha="0.50"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/car_text_2"
+            android:textSize="17sp" />
+
+        <TextView
+            android:id="@+id/tvLyricPrev1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="18dp"
+            android:alpha="0.72"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="@color/car_text_2"
+            android:textSize="19sp" />
+
+        <TextView
+            android:id="@+id/tvLyricCurrent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="18dp"
+            android:lineSpacingExtra="3dp"
+            android:text="同步歌词将在播放时自动显示"
+            android:textColor="@color/car_text"
+            android:textSize="25sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvLyricNext1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="16dp"
+            android:alpha="0.72"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:textColor="@color/car_text_2"
+            android:textSize="19sp" />
+
+        <TextView
+            android:id="@+id/tvLyricNext2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:alpha="0.50"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/car_text_2"
+            android:textSize="17sp" />
+
+        <TextView
+            android:id="@+id/tvLyricNext3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:alpha="0.34"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/car_text_2"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/tvLyricNext4"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:alpha="0.18"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/car_text_2"
+            android:textSize="14sp" />
+    </LinearLayout>
+</LinearLayout>

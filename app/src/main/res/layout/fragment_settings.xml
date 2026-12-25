@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/car_bg"
+    android:orientation="horizontal">
+
+    <!-- Left settings group rail -->
+    <LinearLayout
+        android:layout_width="240dp"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginBottom="16dp"
+            android:text="设置"
+            android:textColor="@color/car_text"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/stabAccounts"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_card_selected"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="18dp"
+            android:text="账号与同步"
+            android:textColor="@color/car_text"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/stabPlayback"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginBottom="8dp"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="18dp"
+            android:text="播放与音质"
+            android:textColor="@color/car_text_2"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/stabAppearance"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginBottom="8dp"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="18dp"
+            android:text="外观与歌词"
+            android:textColor="@color/car_text_2"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/stabStorage"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="18dp"
+            android:text="缓存与关于"
+            android:textColor="@color/car_text_2"
+            android:textSize="15sp" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="1dp"
+        android:layout_height="match_parent"
+        android:background="@color/car_border" />
+
+    <!-- Right settings detail panel -->
+    <ScrollView
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:fillViewport="true"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/settingsContent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="28dp" />
+    </ScrollView>
+</LinearLayout>

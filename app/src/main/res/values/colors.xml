@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Day mode (Sunlight High-Contrast Light) -->
+    <color name="car_bg">#F3F4F6</color>
+    <color name="car_surface">#FFFFFF</color>
+    <color name="car_surface_2">#EEF0F4</color>
+    <color name="car_surface_hover">#E5E8EF</color>
+    <color name="car_border">#140F172A</color>
+    <color name="car_border_strong">#280F172A</color>
+    <color name="car_text">#11141A</color>
+    <color name="car_text_2">#57606F</color>
+    <color name="car_text_3">#838D9C</color>
+    <color name="car_accent">#11141A</color>
+    <color name="car_accent_fg">#FFFFFF</color>
+    <color name="car_pill_bg">#0F0F172A</color>
+    <color name="car_dock_bg">#F2FFFFFF</color>
+    <color name="source_netease">#D93025</color>
+    <color name="source_netease_bg">#22D93025</color>
+    <color name="source_qq">#16A34A</color>
+    <color name="source_qq_bg">#2216A34A</color>
+    <color name="brand_coral">#FF4D5A</color>
+    <color name="brand_amber">#FF8A2B</color>
+</resources>
