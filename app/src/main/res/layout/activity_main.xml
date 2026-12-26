@@ -259,9 +259,19 @@
                 android:id="@+id/btnMiniNext"
                 android:layout_width="56dp"
                 android:layout_height="56dp"
+                android:layout_marginEnd="12dp"
                 android:background="@drawable/bg_pill"
                 android:contentDescription="下一曲"
                 android:src="@drawable/ic_next"
+                android:tint="@color/car_text" />
+
+            <ImageButton
+                android:id="@+id/btnMiniQueue"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:background="@drawable/bg_pill"
+                android:contentDescription="播放列表"
+                android:src="@drawable/ic_queue"
                 android:tint="@color/car_text" />
         </LinearLayout>
     </LinearLayout>

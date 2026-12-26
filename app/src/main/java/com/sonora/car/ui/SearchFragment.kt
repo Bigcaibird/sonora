@@ -18,6 +18,7 @@ import com.sonora.car.R
 import com.sonora.car.SonoraApp
 import com.sonora.car.databinding.FragmentSearchBinding
 import com.sonora.car.model.MusicSource
+import com.sonora.car.model.SourceRoutingMode
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -60,6 +61,8 @@ class SearchFragment : Fragment() {
         binding.ssAll.setOnClickListener { setFilter(null) }
         binding.ssNetease.setOnClickListener { setFilter(MusicSource.NETEASE) }
         binding.ssQQ.setOnClickListener { setFilter(MusicSource.QQ) }
+        binding.ssKugou.setOnClickListener { setFilter(MusicSource.KUGOU) }
+        binding.ssKuwo.setOnClickListener { setFilter(MusicSource.KUWO) }
 
         val quickTerms = listOf("周杰伦", "陈奕迅", "林俊杰", "Beyond", "夜车", "粤语经典")
         val dp = resources.displayMetrics.density
@@ -91,10 +94,49 @@ class SearchFragment : Fragment() {
             }
         }
 
+        syncSourceFilterBar()
+
         pendingExternalKeyword?.let { kw ->
             pendingExternalKeyword = null
             binding.etSearch.setText(kw)
             runSearch(kw)
+        }
+    }
+
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (!hidden && _binding != null) {
+            syncSourceFilterBar()
+        }
+    }
+
+    private fun syncSourceFilterBar() {
+        val prefs = app.store.getUserPrefs()
+        val onlyActive = prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE
+        val activeSrc = prefs.activeSource
+        listOf(
+            null to binding.ssAll,
+            MusicSource.NETEASE to binding.ssNetease,
+            MusicSource.QQ to binding.ssQQ,
+            MusicSource.KUGOU to binding.ssKugou,
+            MusicSource.KUWO to binding.ssKuwo
+        ).forEach { (s, tv) ->
+            tv.visibility = if (onlyActive && s != activeSrc) View.GONE else View.VISIBLE
+        }
+        val target = if (onlyActive) activeSrc else filterSource
+        val activeFg = ContextCompat.getColor(requireContext(), R.color.car_accent_fg)
+        val normalFg = ContextCompat.getColor(requireContext(), R.color.car_text_2)
+        filterSource = target
+        listOf(
+            null to binding.ssAll,
+            MusicSource.NETEASE to binding.ssNetease,
+            MusicSource.QQ to binding.ssQQ,
+            MusicSource.KUGOU to binding.ssKugou,
+            MusicSource.KUWO to binding.ssKuwo
+        ).forEach { (s, tv) ->
+            val on = s == target
+            tv.setBackgroundResource(if (on) R.drawable.bg_pill_active else R.drawable.bg_pill)
+            tv.setTextColor(if (on) activeFg else normalFg)
         }
     }
 
@@ -121,7 +163,9 @@ class SearchFragment : Fragment() {
         listOf(
             null to binding.ssAll,
             MusicSource.NETEASE to binding.ssNetease,
-            MusicSource.QQ to binding.ssQQ
+            MusicSource.QQ to binding.ssQQ,
+            MusicSource.KUGOU to binding.ssKugou,
+            MusicSource.KUWO to binding.ssKuwo
         ).forEach { (s, tv) ->
             val on = s == src
             tv.setBackgroundResource(if (on) R.drawable.bg_pill_active else R.drawable.bg_pill)

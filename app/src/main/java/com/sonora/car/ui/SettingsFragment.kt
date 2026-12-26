@@ -22,6 +22,7 @@ import com.sonora.car.databinding.FragmentSettingsBinding
 import com.sonora.car.model.MusicSource
 import com.sonora.car.model.QrPollStatus
 import com.sonora.car.model.QualityPref
+import com.sonora.car.model.SourceRoutingMode
 import com.sonora.car.model.ThemePolicy
 import com.sonora.car.player.SonoraPlaybackService
 import kotlinx.coroutines.Job
@@ -37,8 +38,11 @@ class SettingsFragment : Fragment() {
 
     private var activeTab = "accounts"
     private var qqUseWeChat = true
+    private var kuwoUseWeChat = true
     private var neteaseQrPollJob: Job? = null
     private var qqQrPollJob: Job? = null
+    private var kugouQrPollJob: Job? = null
+    private var kuwoQrPollJob: Job? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -58,9 +62,25 @@ class SettingsFragment : Fragment() {
         switchGroup("accounts")
     }
 
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (!hidden && _binding != null && activeTab != "accounts") {
+            renderSettingsBody()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (_binding != null && activeTab != "accounts") {
+            renderSettingsBody()
+        }
+    }
+
     override fun onDestroyView() {
         neteaseQrPollJob?.cancel()
         qqQrPollJob?.cancel()
+        kugouQrPollJob?.cancel()
+        kuwoQrPollJob?.cancel()
         super.onDestroyView()
         _binding = null
     }
@@ -68,6 +88,8 @@ class SettingsFragment : Fragment() {
     private fun switchGroup(tab: String) {
         neteaseQrPollJob?.cancel()
         qqQrPollJob?.cancel()
+        kugouQrPollJob?.cancel()
+        kuwoQrPollJob?.cancel()
         activeTab = tab
         val textOn = ContextCompat.getColor(requireContext(), R.color.car_text)
         val textOff = ContextCompat.getColor(requireContext(), R.color.car_text_2)
@@ -119,6 +141,23 @@ class SettingsFragment : Fragment() {
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         root.addView(row)
+
+        val row2 = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(18) }
+        }
+        row2.addView(
+            buildKugouAccountCard(),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(18) }
+        )
+        row2.addView(
+            buildKuwoAccountCard(),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        root.addView(row2)
     }
 
     private fun buildNeteaseAccountCard(): View {
@@ -298,6 +337,220 @@ class SettingsFragment : Fragment() {
         return card
     }
 
+    private fun buildKugouAccountCard(): View {
+        val acc = app.repository.getAccount(MusicSource.KUGOU)
+        val card = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(22), dp(22), dp(22), dp(22))
+        }
+        card.addView(TextView(requireContext()).apply {
+            text = "酷狗音乐"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(requireContext(), R.color.source_kugou))
+        })
+
+        if (acc.loggedIn) {
+            card.addView(TextView(requireContext()).apply {
+                text = "已登录：${acc.nickname} (${acc.vipLabel})"
+                textSize = 15f
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text))
+                setPadding(0, dp(12), 0, dp(18))
+            })
+            val btnRow = LinearLayout(requireContext()).apply { orientation = LinearLayout.HORIZONTAL }
+            btnRow.addView(buildActionBtn("同步酷狗歌单", true) {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val list = app.repository.syncAllUserPlaylists()
+                    if (_binding == null) return@launch
+                    Toast.makeText(requireContext(), "已同步 ${list.size} 个歌单", Toast.LENGTH_SHORT).show()
+                }
+            }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(10) })
+            btnRow.addView(buildActionBtn("退出登录", false) {
+                app.repository.logout(MusicSource.KUGOU)
+                renderSettingsBody()
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            card.addView(btnRow)
+        } else {
+            val status = TextView(requireContext()).apply {
+                text = "正在生成酷狗官方登录二维码..."
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text_2))
+                setPadding(0, dp(10), 0, dp(12))
+            }
+            val qrImage = ImageView(requireContext()).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(176), dp(176)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(14)
+                }
+                setBackgroundColor(Color.WHITE)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            card.addView(status)
+            card.addView(qrImage)
+            card.addView(buildActionBtn("刷新二维码", false) {
+                startKugouQrFlow(qrImage, status)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)))
+
+            startKugouQrFlow(qrImage, status)
+        }
+        return card
+    }
+
+    private fun startKugouQrFlow(qrImage: ImageView, statusView: TextView) {
+        kugouQrPollJob?.cancel()
+        kugouQrPollJob = viewLifecycleOwner.lifecycleScope.launch {
+            statusView.text = "正在获取酷狗登录二维码..."
+            val session = app.repository.startKugouQrLogin()
+            if (_binding == null) return@launch
+            if (session == null) {
+                statusView.text = "获取二维码失败，请检查车机网络后点击刷新"
+                return@launch
+            }
+            qrImage.setImageBitmap(session.qrBitmap)
+            statusView.text = "请打开手机「酷狗音乐」App 扫一扫登录"
+
+            while (isActive && _binding != null) {
+                delay(2200L)
+                val poll = app.repository.pollKugouQr(session.qrcodeKey)
+                if (_binding == null) return@launch
+                statusView.text = poll.message
+                when (poll.status) {
+                    QrPollStatus.CONFIRMED -> {
+                        val acc = app.repository.completeKugouLogin(poll.cookie)
+                        if (_binding == null) return@launch
+                        if (acc != null) {
+                            Toast.makeText(requireContext(), "酷狗登录成功：${acc.nickname}", Toast.LENGTH_SHORT).show()
+                            app.repository.syncAllUserPlaylists()
+                            renderSettingsBody()
+                        }
+                        return@launch
+                    }
+                    QrPollStatus.EXPIRED -> return@launch
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun buildKuwoAccountCard(): View {
+        val acc = app.repository.getAccount(MusicSource.KUWO)
+        val card = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(22), dp(22), dp(22), dp(22))
+        }
+        card.addView(LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(requireContext()).apply {
+                text = "酷我音乐"
+                textSize = 18f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.source_kuwo))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (!acc.loggedIn) {
+                addView(buildActionBtn("微信扫码", kuwoUseWeChat) {
+                    if (!kuwoUseWeChat) {
+                        kuwoUseWeChat = true
+                        renderSettingsBody()
+                    }
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(6) })
+                addView(buildActionBtn("QQ扫码", !kuwoUseWeChat) {
+                    if (kuwoUseWeChat) {
+                        kuwoUseWeChat = false
+                        renderSettingsBody()
+                    }
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)))
+            }
+        })
+
+        if (acc.loggedIn) {
+            card.addView(TextView(requireContext()).apply {
+                text = "已接入：${acc.nickname} (${acc.vipLabel})"
+                textSize = 15f
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text))
+                setPadding(0, dp(12), 0, dp(18))
+            })
+            val btnRow = LinearLayout(requireContext()).apply { orientation = LinearLayout.HORIZONTAL }
+            btnRow.addView(buildActionBtn("同步酷我歌单", true) {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val list = app.repository.syncAllUserPlaylists()
+                    if (_binding == null) return@launch
+                    Toast.makeText(requireContext(), "已同步 ${list.size} 个歌单", Toast.LENGTH_SHORT).show()
+                }
+            }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(10) })
+            btnRow.addView(buildActionBtn("退出账号", false) {
+                app.repository.logout(MusicSource.KUWO)
+                renderSettingsBody()
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            card.addView(btnRow)
+        } else {
+            val status = TextView(requireContext()).apply {
+                text = "正在生成酷我官方微信登录二维码..."
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text_2))
+                setPadding(0, dp(10), 0, dp(12))
+            }
+            val qrImage = ImageView(requireContext()).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(176), dp(176)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(14)
+                }
+                setBackgroundColor(Color.WHITE)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            card.addView(status)
+            card.addView(qrImage)
+            card.addView(buildActionBtn("刷新二维码", false) {
+                startKuwoWxQrFlow(qrImage, status)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)))
+
+            startKuwoWxQrFlow(qrImage, status)
+        }
+        return card
+    }
+
+    private fun startKuwoWxQrFlow(qrImage: ImageView, statusView: TextView) {
+        kuwoQrPollJob?.cancel()
+        val useWx = kuwoUseWeChat
+        kuwoQrPollJob = viewLifecycleOwner.lifecycleScope.launch {
+            statusView.text = if (useWx) "正在获取酷我微信登录二维码..." else "正在获取酷我 QQ 登录二维码..."
+            val session = if (useWx) app.repository.startKuwoWxQrLogin() else app.repository.startKuwoQqQrLogin()
+            if (_binding == null) return@launch
+            if (session == null) {
+                statusView.text = "获取二维码失败，请检查车机网络后点击刷新"
+                return@launch
+            }
+            qrImage.setImageBitmap(session.qrBitmap)
+            statusView.text = if (useWx) "请打开手机「微信」扫一扫登录酷我账号" else "请打开手机「QQ」扫一扫登录酷我账号"
+
+            while (isActive && _binding != null) {
+                delay(if (useWx) 500L else 2500L)
+                val poll = if (useWx) app.repository.pollKuwoWxQr(session.uuid) else app.repository.pollKuwoQqQr(session.uuid)
+                if (_binding == null) return@launch
+                statusView.text = poll.message
+                when (poll.status) {
+                    QrPollStatus.CONFIRMED -> {
+                        val acc = app.repository.completeKuwoLogin(poll.cookie)
+                        if (_binding == null) return@launch
+                        if (acc != null) {
+                            Toast.makeText(requireContext(), "酷我登录成功：${acc.nickname}", Toast.LENGTH_SHORT).show()
+                            app.repository.syncAllUserPlaylists()
+                            renderSettingsBody()
+                        }
+                        return@launch
+                    }
+                    QrPollStatus.EXPIRED -> return@launch
+                    else -> Unit
+                }
+            }
+        }
+    }
+
     private fun startQQQrFlow(qrImage: ImageView, statusView: TextView) {
         qqQrPollJob?.cancel()
         val useWx = qqUseWeChat
@@ -367,42 +620,82 @@ class SettingsFragment : Fragment() {
 
     private fun renderPlaybackPanel(root: LinearLayout) {
         val prefs = app.store.getUserPrefs()
-        root.addView(buildHeading("播放与音质", "针对 820A 车机与双平台音源优化"))
+        val priority = prefs.normalizedPriority()
+        root.addView(buildHeading("播放与音源策略", "可限定单音源播放，或按自定义优先级自动降级兜底"))
+
+        // 1) 音源路由模式
+        root.addView(buildOptionRow(
+            title = "音源使用模式",
+            subtitle = if (prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE) {
+                "严格限制仅使用「${prefs.activeSource.displayName}」，不跨平台降级兜底"
+            } else {
+                "优先按高优先级音源播放，无版权或不可播时依次向低优先级降级兜底"
+            },
+            options = listOf(
+                Triple("优先级兜底", prefs.sourceMode == SourceRoutingMode.PRIORITY_FALLBACK) {
+                    val cur = app.store.getUserPrefs()
+                    app.store.saveUserPrefs(cur.copy(sourceMode = SourceRoutingMode.PRIORITY_FALLBACK))
+                    app.repository.invalidateDiscoverCache()
+                    renderSettingsBody()
+                },
+                Triple("仅用当前音源", prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE) {
+                    val cur = app.store.getUserPrefs()
+                    app.store.saveUserPrefs(cur.copy(sourceMode = SourceRoutingMode.ONLY_ACTIVE))
+                    app.repository.invalidateDiscoverCache()
+                    renderSettingsBody()
+                }
+            )
+        ))
+
+        // 2) 当前使用音源（同步置顶为最高优先级）
+        root.addView(buildOptionRow(
+            title = if (prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE) "当前限定音源" else "当前优先音源",
+            subtitle = if (prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE) {
+                "搜索、推荐与播放将仅使用此音源"
+            } else {
+                "选中后自动置顶为第 1 优先级，其他音源按下方顺序降级兜底"
+            },
+            options = MusicSource.DEFAULT_PRIORITY.map { src ->
+                Triple(src.displayName, prefs.activeSource == src) {
+                    val cur = app.store.getUserPrefs()
+                    app.store.saveUserPrefs(cur.withActiveSource(src))
+                    app.repository.invalidateDiscoverCache()
+                    renderSettingsBody()
+                }
+            }
+        ))
+
+        // 3) 音源优先级排序卡片（仅在优先级兜底模式展示排序操作）
+        if (prefs.sourceMode == SourceRoutingMode.PRIORITY_FALLBACK) {
+            root.addView(buildSourcePriorityCard(priority))
+        }
 
         root.addView(buildOptionRow(
             title = "默认播放音质",
             subtitle = "QQ 音乐遇加密流时自动降级为可播高音质",
             options = listOf(
                 Triple("SQ 无损", prefs.qualityPref == QualityPref.SQ) {
-                    app.store.saveUserPrefs(prefs.copy(qualityPref = QualityPref.SQ))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(qualityPref = QualityPref.SQ))
                     renderSettingsBody()
                 },
                 Triple("HQ 320k", prefs.qualityPref == QualityPref.HQ) {
-                    app.store.saveUserPrefs(prefs.copy(qualityPref = QualityPref.HQ))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(qualityPref = QualityPref.HQ))
                     renderSettingsBody()
                 },
                 Triple("标准省流", prefs.qualityPref == QualityPref.STD) {
-                    app.store.saveUserPrefs(prefs.copy(qualityPref = QualityPref.STD))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(qualityPref = QualityPref.STD))
                     renderSettingsBody()
                 }
             )
         ))
 
         root.addView(buildToggleRow(
-            title = "灰歌 / 加密曲目跨平台兜底",
-            subtitle = "某平台无版权或加密无法播放时，自动用另一平台同曲补位",
-            checked = prefs.crossFallback
-        ) {
-            app.store.saveUserPrefs(prefs.copy(crossFallback = !prefs.crossFallback))
-            renderSettingsBody()
-        })
-
-        root.addView(buildToggleRow(
             title = "上车自动续播",
             subtitle = "启动 Sonora 后自动恢复上次播放队列与进度",
             checked = prefs.autoResume
         ) {
-            app.store.saveUserPrefs(prefs.copy(autoResume = !prefs.autoResume))
+            val cur = app.store.getUserPrefs()
+            app.store.saveUserPrefs(cur.copy(autoResume = !cur.autoResume))
             renderSettingsBody()
         })
 
@@ -411,15 +704,124 @@ class SettingsFragment : Fragment() {
             subtitle = "实时响应高德/系统导航 AudioFocus 语音指令",
             options = listOf(
                 Triple("压低音量混音", prefs.duckOnNav) {
-                    app.store.saveUserPrefs(prefs.copy(duckOnNav = true))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(duckOnNav = true))
                     renderSettingsBody()
                 },
                 Triple("暂停后恢复", !prefs.duckOnNav) {
-                    app.store.saveUserPrefs(prefs.copy(duckOnNav = false))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(duckOnNav = false))
                     renderSettingsBody()
                 }
             )
         ))
+    }
+
+    private fun buildSourcePriorityCard(priority: List<MusicSource>): View {
+        val card = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(14) }
+        }
+        card.addView(TextView(requireContext()).apply {
+            text = "音源兜底优先级（高 → 低）"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text))
+        })
+        card.addView(TextView(requireContext()).apply {
+            text = "播放时按以下顺序依次尝试：排在前面的音源优先播放，失败时自动降级到下一位"
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text_2))
+            setPadding(0, dp(3), 0, dp(12))
+        })
+
+        priority.forEachIndexed { idx, src ->
+            val acc = app.repository.getAccount(src)
+            val row = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(if (idx == 0) R.drawable.bg_card_selected else R.drawable.bg_pill)
+                setPadding(dp(14), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { if (idx > 0) topMargin = dp(8) }
+            }
+
+            row.addView(TextView(requireContext()).apply {
+                text = "${idx + 1}"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(
+                    ContextCompat.getColor(
+                        requireContext(),
+                        if (idx == 0) R.color.brand_coral else R.color.car_text_2
+                    )
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(28), LinearLayout.LayoutParams.WRAP_CONTENT)
+            })
+
+            val info = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(10)
+                }
+            }
+            val roleTag = if (idx == 0) "主音源 · 最高优先" else "第 $idx 顺位兜底"
+            val loginTag = if (acc.loggedIn) "已登录 ${acc.nickname}" else "未登录"
+            info.addView(TextView(requireContext()).apply {
+                text = "${src.displayName}  ·  $roleTag"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text))
+            })
+            info.addView(TextView(requireContext()).apply {
+                text = loginTag
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text_2))
+            })
+            row.addView(info)
+
+            if (idx > 0) {
+                row.addView(buildActionBtn("置顶", false) {
+                    val cur = app.store.getUserPrefs()
+                    app.store.saveUserPrefs(cur.withActiveSource(src))
+                    app.repository.invalidateDiscoverCache()
+                    renderSettingsBody()
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginStart = dp(6) })
+
+                row.addView(buildActionBtn("上移", false) {
+                    val list = priority.toMutableList()
+                    val tmp = list[idx - 1]
+                    list[idx - 1] = list[idx]
+                    list[idx] = tmp
+                    val cur = app.store.getUserPrefs()
+                    app.store.saveUserPrefs(cur.withSourcePriority(list))
+                    app.repository.invalidateDiscoverCache()
+                    renderSettingsBody()
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginStart = dp(6) })
+            }
+
+            if (idx < priority.lastIndex) {
+                row.addView(buildActionBtn("下移", false) {
+                    val list = priority.toMutableList()
+                    val tmp = list[idx + 1]
+                    list[idx + 1] = list[idx]
+                    list[idx] = tmp
+                    val cur = app.store.getUserPrefs()
+                    app.store.saveUserPrefs(cur.withSourcePriority(list))
+                    app.repository.invalidateDiscoverCache()
+                    renderSettingsBody()
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginStart = dp(6) })
+            }
+
+            card.addView(row)
+        }
+        return card
     }
 
     private fun renderAppearancePanel(root: LinearLayout) {
@@ -431,17 +833,17 @@ class SettingsFragment : Fragment() {
             subtitle = "支持跟随车机系统深浅色或手动固定",
             options = listOf(
                 Triple("跟随车机", prefs.themePolicy == ThemePolicy.AUTO) {
-                    app.store.saveUserPrefs(prefs.copy(themePolicy = ThemePolicy.AUTO))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(themePolicy = ThemePolicy.AUTO))
                     app.applyThemePolicy(ThemePolicy.AUTO)
                     requireActivity().recreate()
                 },
                 Triple("始终夜间", prefs.themePolicy == ThemePolicy.NIGHT) {
-                    app.store.saveUserPrefs(prefs.copy(themePolicy = ThemePolicy.NIGHT))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(themePolicy = ThemePolicy.NIGHT))
                     app.applyThemePolicy(ThemePolicy.NIGHT)
                     requireActivity().recreate()
                 },
                 Triple("始终日间", prefs.themePolicy == ThemePolicy.DAY) {
-                    app.store.saveUserPrefs(prefs.copy(themePolicy = ThemePolicy.DAY))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(themePolicy = ThemePolicy.DAY))
                     app.applyThemePolicy(ThemePolicy.DAY)
                     requireActivity().recreate()
                 }
@@ -453,15 +855,15 @@ class SettingsFragment : Fragment() {
             subtitle = "行车时大字号更易余光扫读",
             options = listOf(
                 Triple("标准 (22sp)", prefs.lyricSizeSp <= 23f) {
-                    app.store.saveUserPrefs(prefs.copy(lyricSizeSp = 22f))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(lyricSizeSp = 22f))
                     renderSettingsBody()
                 },
                 Triple("大号 (26sp)", prefs.lyricSizeSp in 24f..28f) {
-                    app.store.saveUserPrefs(prefs.copy(lyricSizeSp = 26f))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(lyricSizeSp = 26f))
                     renderSettingsBody()
                 },
                 Triple("超大 (32sp)", prefs.lyricSizeSp >= 30f) {
-                    app.store.saveUserPrefs(prefs.copy(lyricSizeSp = 32f))
+                    app.store.saveUserPrefs(app.store.getUserPrefs().copy(lyricSizeSp = 32f))
                     renderSettingsBody()
                 }
             )
@@ -504,12 +906,12 @@ class SettingsFragment : Fragment() {
 
         listOf(
             Triple("512 MB", prefs.cacheLimitMb == 512) {
-                app.store.saveUserPrefs(prefs.copy(cacheLimitMb = 512))
+                app.store.saveUserPrefs(app.store.getUserPrefs().copy(cacheLimitMb = 512))
                 Toast.makeText(requireContext(), "缓存上限已设为 512 MB（下次启动生效）", Toast.LENGTH_SHORT).show()
                 renderSettingsBody()
             },
             Triple("2 GB", prefs.cacheLimitMb == 2048) {
-                app.store.saveUserPrefs(prefs.copy(cacheLimitMb = 2048))
+                app.store.saveUserPrefs(app.store.getUserPrefs().copy(cacheLimitMb = 2048))
                 Toast.makeText(requireContext(), "缓存上限已设为 2 GB（下次启动生效）", Toast.LENGTH_SHORT).show()
                 renderSettingsBody()
             },
@@ -542,7 +944,8 @@ class SettingsFragment : Fragment() {
             subtitle = "先秒开本地缓存，后台静默刷新云端变更",
             checked = prefs.autoSyncOnBoot
         ) {
-            app.store.saveUserPrefs(prefs.copy(autoSyncOnBoot = !prefs.autoSyncOnBoot))
+            val cur = app.store.getUserPrefs()
+            app.store.saveUserPrefs(cur.copy(autoSyncOnBoot = !cur.autoSyncOnBoot))
             renderSettingsBody()
         })
 

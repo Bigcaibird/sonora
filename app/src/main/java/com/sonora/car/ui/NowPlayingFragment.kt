@@ -1,5 +1,6 @@
 package com.sonora.car.ui
 
+import androidx.appcompat.app.AlertDialog
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -20,6 +21,7 @@ import com.sonora.car.databinding.FragmentNowPlayingBinding
 import com.sonora.car.model.LyricLine
 import com.sonora.car.model.MusicSource
 import com.sonora.car.model.QualityPref
+import com.sonora.car.model.SourceRoutingMode
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -31,6 +33,7 @@ class NowPlayingFragment : Fragment() {
 
     private var isSeeking = false
     private var lastTrackKey: String? = null
+    private var quickSourceDialog: AlertDialog? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -50,13 +53,14 @@ class NowPlayingFragment : Fragment() {
         binding.btnNpPrev.setOnClickListener { app.playback.playPrevious() }
         binding.btnNpNext.setOnClickListener { app.playback.playNext() }
         binding.btnNpMode.setOnClickListener {
-            val mode = app.playback.cycleRepeatMode()
-            binding.btnNpMode.text = when (mode) {
-                Player.REPEAT_MODE_ONE -> "单曲"
-                Player.REPEAT_MODE_OFF -> "顺序"
-                else -> "循环"
-            }
+            app.playback.cycleRepeatMode()
         }
+        binding.btnNpQueue.setOnClickListener {
+            PlayQueueDialog.show(requireContext(), app, viewLifecycleOwner)
+        }
+
+        // Tappable source badge: quick switch active source & routing mode
+        binding.tvNpSource.setOnClickListener { showQuickSourceDialog() }
 
         // Tappable quality badge cycles SQ -> HQ -> STD
         binding.tvNpQuality.setOnClickListener {
@@ -73,21 +77,17 @@ class NowPlayingFragment : Fragment() {
 
         binding.btnNpLike.setOnClickListener {
             val cur = app.playback.state.value.currentTrack ?: return@setOnClickListener
-            if (cur.source == MusicSource.QQ) {
-                Toast.makeText(requireContext(), "QQ 音乐暂不支持云端红心写回", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            viewLifecycleOwner.lifecycleScope.launch {
-                val ok = app.repository.likeTrack(cur, true)
-                if (_binding == null) return@launch
-                Toast.makeText(
-                    requireContext(),
-                    if (ok) "已添加到网易云我喜欢" else "请在设置中扫码登录网易云以同步红心",
-                    Toast.LENGTH_SHORT
-                ).show()
-                if (ok) {
-                    binding.btnNpLike.setColorFilter(ContextCompat.getColor(requireContext(), R.color.source_netease))
+            val srcName = cur.source.displayName
+            app.playback.toggleCurrentTrackLiked { ok, cloudSynced, finalLiked ->
+                if (_binding == null) return@toggleCurrentTrackLiked
+                val msg = when {
+                    !ok && cloudSynced -> "${srcName}云端红心同步失败，请检查登录状态"
+                    finalLiked && cloudSynced -> "已添加到${srcName}我喜欢"
+                    !finalLiked && cloudSynced -> "已取消${srcName}红心"
+                    finalLiked -> "已加入本地收藏"
+                    else -> "已取消本地收藏"
                 }
+                Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -111,13 +111,17 @@ class NowPlayingFragment : Fragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 app.playback.state.collectLatest { st ->
                     val track = st.currentTrack
-                    if (track != null && lastTrackKey != track.uniqueKey) {
+                    if (track == null && lastTrackKey != null) {
+                        lastTrackKey = null
+                        binding.tvNpTitle.text = "未在播放"
+                        binding.tvNpArtist.text = "从推荐或歌单选择歌曲开始收听"
+                        binding.tvNpSource.text = "Sonora"
+                        binding.ivNpCover.setImageDrawable(null)
+                    } else if (track != null && lastTrackKey != track.uniqueKey) {
                         lastTrackKey = track.uniqueKey
                         binding.tvNpTitle.text = track.title
                         binding.tvNpArtist.text =
                             if (track.album.isNotBlank()) "${track.artist} · ${track.album}" else track.artist
-                        binding.tvNpSource.text = track.source.displayName
-                        binding.btnNpLike.setColorFilter(ContextCompat.getColor(requireContext(), R.color.car_text_2))
                         if (track.coverUrl.isNotBlank()) {
                             binding.ivNpCover.load(track.coverUrl) {
                                 crossfade(true)
@@ -126,6 +130,23 @@ class NowPlayingFragment : Fragment() {
                         } else {
                             binding.ivNpCover.setImageDrawable(null)
                         }
+                    }
+
+                    if (track != null) {
+                        updateSourceBadge(track.source, st.actualPlaySource)
+                    }
+
+                    binding.btnNpLike.setColorFilter(
+                        ContextCompat.getColor(
+                            requireContext(),
+                            if (st.isCurrentTrackLiked) R.color.source_netease else R.color.car_text_2
+                        )
+                    )
+                    binding.btnNpMode.text = when {
+                        st.shuffleModeEnabled -> "随机"
+                        st.repeatMode == Player.REPEAT_MODE_ONE -> "单曲"
+                        st.repeatMode == Player.REPEAT_MODE_OFF -> "顺序"
+                        else -> "循环"
                     }
 
                     binding.btnNpPlay.setImageResource(if (st.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
@@ -154,13 +175,91 @@ class NowPlayingFragment : Fragment() {
         if (_binding != null) applyCachedPrefsToUi()
     }
 
+    private fun updateSourceBadge(trackSource: MusicSource, actual: MusicSource?) {
+        val prefs = app.store.getUserPrefs()
+        val display = actual ?: trackSource
+        binding.tvNpSource.text = when {
+            prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE -> "${display.displayName} · 限定"
+            actual == null || actual == trackSource -> trackSource.displayName
+            else -> {
+                val order = prefs.normalizedPriority()
+                if (order.indexOf(actual) < order.indexOf(trackSource)) {
+                    "${actual.displayName} · 优先"
+                } else {
+                    "${actual.displayName} · 兜底"
+                }
+            }
+        }
+    }
+
+    private fun showQuickSourceDialog() {
+        quickSourceDialog?.dismiss()
+        val prefs = app.store.getUserPrefs()
+        val priorityText = prefs.normalizedPriority().joinToString(" → ") { it.displayName }
+        val modeLabel = if (prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE) {
+            "切换为「优先级兜底」（$priorityText）"
+        } else {
+            "切换为「仅用当前音源」（${prefs.activeSource.displayName}）"
+        }
+        val items = arrayOf(
+            "当前音源：网易云${if (prefs.activeSource == MusicSource.NETEASE) " ✓" else ""}",
+            "当前音源：QQ音乐${if (prefs.activeSource == MusicSource.QQ) " ✓" else ""}",
+            "当前音源：酷狗${if (prefs.activeSource == MusicSource.KUGOU) " ✓" else ""}",
+            "当前音源：酷我${if (prefs.activeSource == MusicSource.KUWO) " ✓" else ""}",
+            modeLabel
+        )
+        val title = if (prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE) {
+            "音源策略：仅用 ${prefs.activeSource.displayName}"
+        } else {
+            "音源策略：优先级兜底"
+        }
+        quickSourceDialog = AlertDialog.Builder(requireContext())
+            .setTitle(title)
+            .setItems(items) { _, which ->
+                val cur = app.store.getUserPrefs()
+                val updated = when (which) {
+                    0 -> cur.withActiveSource(MusicSource.NETEASE)
+                    1 -> cur.withActiveSource(MusicSource.QQ)
+                    2 -> cur.withActiveSource(MusicSource.KUGOU)
+                    3 -> cur.withActiveSource(MusicSource.KUWO)
+                    4 -> {
+                        val nextMode = if (cur.sourceMode == SourceRoutingMode.ONLY_ACTIVE) {
+                            SourceRoutingMode.PRIORITY_FALLBACK
+                        } else {
+                            SourceRoutingMode.ONLY_ACTIVE
+                        }
+                        cur.copy(sourceMode = nextMode)
+                    }
+                    else -> return@setItems
+                }
+                app.store.saveUserPrefs(updated)
+                app.repository.invalidateDiscoverCache()
+                val tip = if (updated.sourceMode == SourceRoutingMode.ONLY_ACTIVE) {
+                    "已限定仅使用：${updated.activeSource.displayName}"
+                } else {
+                    "优先级：${updated.normalizedPriority().joinToString(" > ") { it.displayName }}"
+                }
+                Toast.makeText(requireContext(), tip, Toast.LENGTH_SHORT).show()
+                if (app.playback.state.value.currentTrack != null) {
+                    app.playback.replayCurrentTrack()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .setOnDismissListener { quickSourceDialog = null }
+            .show()
+    }
+
     private fun applyCachedPrefsToUi() {
         val prefs = app.store.getUserPrefs()
         binding.tvLyricCurrent.textSize = prefs.lyricSizeSp.coerceIn(20f, 30f)
         binding.tvNpQuality.text = prefs.qualityPref.label
+        val st = app.playback.state.value
+        st.currentTrack?.let { updateSourceBadge(it.source, st.actualPlaySource) }
     }
 
     override fun onDestroyView() {
+        quickSourceDialog?.dismiss()
+        quickSourceDialog = null
         super.onDestroyView()
         _binding = null
     }

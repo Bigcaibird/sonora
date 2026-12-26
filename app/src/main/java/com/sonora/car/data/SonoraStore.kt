@@ -8,6 +8,7 @@ import com.sonora.car.model.AccountInfo
 import com.sonora.car.model.MusicSource
 import com.sonora.car.model.Playlist
 import com.sonora.car.model.QualityPref
+import com.sonora.car.model.SourceRoutingMode
 import com.sonora.car.model.ThemePolicy
 import com.sonora.car.model.Track
 import com.sonora.car.model.UserPrefs
@@ -100,27 +101,51 @@ class SonoraStore(private val context: Context) {
         }.getOrDefault("")
     }
 
-    fun getUserPrefs(): UserPrefs = UserPrefs(
-        themePolicy = ThemePolicy.fromId(prefs.getString("theme_policy", ThemePolicy.NIGHT.id)),
-        qualityPref = QualityPref.fromId(prefs.getString("quality_pref", QualityPref.SQ.id)),
-        crossFallback = prefs.getBoolean("cross_fallback", true),
-        autoResume = prefs.getBoolean("auto_resume", true),
-        duckOnNav = prefs.getBoolean("duck_on_nav", true),
-        lyricSizeSp = prefs.getFloat("lyric_size_sp", 26f),
-        cacheLimitMb = prefs.getInt("cache_limit_mb", 2048),
-        autoSyncOnBoot = prefs.getBoolean("auto_sync_boot", true)
-    )
+    fun getUserPrefs(): UserPrefs {
+        val crossFallback = prefs.getBoolean("cross_fallback", true)
+        val rawMode = prefs.getString("source_routing_mode", null)
+        val mode = if (rawMode != null) {
+            SourceRoutingMode.fromId(rawMode)
+        } else if (crossFallback) {
+            SourceRoutingMode.PRIORITY_FALLBACK
+        } else {
+            SourceRoutingMode.ONLY_ACTIVE
+        }
+        val priority = MusicSource.parsePriorityString(prefs.getString("source_priority", null))
+        val active = prefs.getString("active_source", null)
+            ?.let { MusicSource.fromId(it) }
+            ?: priority.first()
+        val alignedPriority = listOf(active) + priority.filter { it != active }
+        return UserPrefs(
+            themePolicy = ThemePolicy.fromId(prefs.getString("theme_policy", ThemePolicy.NIGHT.id)),
+            qualityPref = QualityPref.fromId(prefs.getString("quality_pref", QualityPref.SQ.id)),
+            crossFallback = mode == SourceRoutingMode.PRIORITY_FALLBACK,
+            autoResume = prefs.getBoolean("auto_resume", true),
+            duckOnNav = prefs.getBoolean("duck_on_nav", true),
+            lyricSizeSp = prefs.getFloat("lyric_size_sp", 26f),
+            cacheLimitMb = prefs.getInt("cache_limit_mb", 2048),
+            autoSyncOnBoot = prefs.getBoolean("auto_sync_boot", true),
+            sourceMode = mode,
+            activeSource = active,
+            sourcePriority = alignedPriority
+        )
+    }
 
     fun saveUserPrefs(p: UserPrefs) {
+        val normalized = p.normalizedPriority()
+        val effectiveCross = p.sourceMode == SourceRoutingMode.PRIORITY_FALLBACK
         prefs.edit()
             .putString("theme_policy", p.themePolicy.id)
             .putString("quality_pref", p.qualityPref.id)
-            .putBoolean("cross_fallback", p.crossFallback)
+            .putBoolean("cross_fallback", effectiveCross)
             .putBoolean("auto_resume", p.autoResume)
             .putBoolean("duck_on_nav", p.duckOnNav)
             .putFloat("lyric_size_sp", p.lyricSizeSp)
             .putInt("cache_limit_mb", p.cacheLimitMb)
             .putBoolean("auto_sync_boot", p.autoSyncOnBoot)
+            .putString("source_routing_mode", p.sourceMode.id)
+            .putString("active_source", normalized.first().id)
+            .putString("source_priority", normalized.joinToString(",") { it.id })
             .apply()
     }
 
@@ -224,5 +249,28 @@ class SonoraStore(private val context: Context) {
         if (!exoDir.exists()) return@withContext 0
         val bytes = exoDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         (bytes / (1024L * 1024L)).toInt()
+    }
+
+    fun isLocalLiked(uniqueKey: String): Boolean {
+        if (uniqueKey.isBlank()) return false
+        return prefs.getStringSet("local_liked_keys", emptySet())?.contains(uniqueKey) == true
+    }
+
+    fun setLocalLiked(uniqueKey: String, liked: Boolean) {
+        if (uniqueKey.isBlank()) return
+        val current = prefs.getStringSet("local_liked_keys", emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (liked) current.add(uniqueKey) else current.remove(uniqueKey)
+        prefs.edit().putStringSet("local_liked_keys", current).apply()
+    }
+
+    fun getRepeatMode(defaultMode: Int): Int = prefs.getInt("play_repeat_mode", defaultMode)
+
+    fun getShuffleMode(): Boolean = prefs.getBoolean("play_shuffle_mode", false)
+
+    fun savePlayMode(repeatMode: Int, shuffleEnabled: Boolean) {
+        prefs.edit()
+            .putInt("play_repeat_mode", repeatMode)
+            .putBoolean("play_shuffle_mode", shuffleEnabled)
+            .apply()
     }
 }

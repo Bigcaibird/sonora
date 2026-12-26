@@ -42,7 +42,7 @@
             android:layout_marginBottom="8dp"
             android:gravity="center_vertical"
             android:paddingHorizontal="18dp"
-            android:text="播放与音质"
+            android:text="播放与音源"
             android:textColor="@color/car_text_2"
             android:textSize="15sp" />
 

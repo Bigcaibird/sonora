@@ -5,6 +5,8 @@
 -keep class com.sonora.car.ui.MainActivity { *; }
 -keep class com.sonora.car.player.SonoraPlaybackService { *; }
 -keep class com.sonora.car.player.SonoraPlaybackBridge { *; }
+-keep class com.sonora.car.data.LegacyTlsHelper { *; }
+-dontwarn androidx.multidex.**
 
 # Keep Fragment constructors
 -keep public class * extends androidx.fragment.app.Fragment {

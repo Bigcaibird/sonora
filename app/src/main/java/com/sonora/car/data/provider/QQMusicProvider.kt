@@ -92,6 +92,238 @@ class QQMusicProvider(private val client: OkHttpClient) {
         return h and 0x7fffffff
     }
 
+    private fun extractCookieValue(cookie: String, vararg keys: String): String {
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        for (key in keys) {
+            val m = Regex("(?:^|;\\s*)$key=([^;]+)").find(clean)
+            val v = m?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (v.isNotBlank()) return v
+        }
+        return ""
+    }
+
+    private fun buildAuthComm(cookie: String, gtk: Int): JSONObject {
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        val uin = extractUin(clean)
+        val authst = extractCookieValue(clean, "qm_keyst", "qqmusic_key")
+        val isWx = extractCookieValue(clean, "wxunionid").isNotBlank() ||
+            extractCookieValue(clean, "login_type") == "2"
+        return JSONObject()
+            .put("ct", 24)
+            .put("cv", 4747474)
+            .put("format", "json")
+            .put("platform", "yqq.json")
+            .put("uin", uin)
+            .put("g_tk", gtk)
+            .put("tmeAppID", "qqmusic")
+            .put("tmeLoginType", if (isWx) 1 else 2)
+            .apply {
+                if (authst.isNotBlank()) put("authst", authst)
+            }
+    }
+
+    private fun resolveNumericSongId(track: Track, cookie: String, gtk: Int): Long {
+        track.id.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+        val mid = track.mid.ifBlank { track.id }
+        if (mid.isBlank()) return 0L
+        val payload = JSONObject()
+            .put("comm", buildAuthComm(cookie, gtk))
+            .put(
+                "detail",
+                JSONObject()
+                    .put("module", "music.pf_song_detail_svr")
+                    .put("method", "get_song_detail_yqq")
+                    .put("param", JSONObject().put("song_mid", mid))
+            )
+        val json = postMusicu(payload, cookie) ?: return 0L
+        return json.optJSONObject("detail")
+            ?.optJSONObject("data")
+            ?.optJSONObject("track_info")
+            ?.optLong("id", 0L) ?: 0L
+    }
+
+    @Volatile
+    private var cachedLikedTid: Long = 0L
+
+    /** 拉取 QQ 音乐「我喜欢」歌单的全部歌曲标识（同时包含 songId 与 songMid）。 */
+    suspend fun fetchLikedTrackKeys(cookie: String): Set<String>? = withContext(Dispatchers.IO) {
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        if (clean.isBlank() || extractUin(clean) == "0") return@withContext null
+        val playlists = fetchUserPlaylists(clean)
+        val liked = playlists.firstOrNull { it.isUserLiked } ?: return@withContext emptySet()
+        liked.id.toLongOrNull()?.takeIf { it > 0L }?.let { cachedLikedTid = it }
+        val tracks = fetchPlaylistTracks(liked.id, clean)
+        val keys = HashSet<String>(tracks.size * 2)
+        for (t in tracks) {
+            if (t.id.isNotBlank()) keys.add(t.id)
+            if (t.mid.isNotBlank()) keys.add(t.mid)
+        }
+        keys
+    }
+
+    private fun calcZzcSign(payload: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-1")
+        val hashBytes = md.digest(payload.toByteArray(Charsets.UTF_8))
+        val hex = hashBytes.joinToString("") { "%02X".format(it) }
+        val part1Idx = intArrayOf(23, 14, 6, 36, 16, 40, 7, 19)
+        val part2Idx = intArrayOf(16, 1, 32, 12, 19, 27, 8, 5)
+        val scramble = intArrayOf(
+            89, 39, 179, 150, 218, 82, 58, 252, 177, 52,
+            186, 123, 120, 64, 242, 133, 143, 161, 121, 179
+        )
+        val part1 = buildString { for (i in part1Idx) if (i < hex.length) append(hex[i]) }
+        val part2 = buildString { for (i in part2Idx) if (i < hex.length) append(hex[i]) }
+        val scrambled = ByteArray(20) { i ->
+            ((hashBytes[i].toInt() and 0xFF) xor scramble[i]).toByte()
+        }
+        val b64 = android.util.Base64.encodeToString(scrambled, android.util.Base64.NO_WRAP)
+            .replace("+", "")
+            .replace("/", "")
+            .replace("=", "")
+        return ("zzc$part1$b64$part2").lowercase()
+    }
+
+    private fun postSignedMusicu(payload: JSONObject, cookie: String = ""): JSONObject? {
+        return runCatching {
+            val cleanCookie = SonoraStore.sanitizeCookie(cookie)
+            val bodyStr = payload.toString()
+            val sign = calcZzcSign(bodyStr)
+            val req = Request.Builder()
+                .url("https://u.y.qq.com/cgi-bin/musics.fcg?sign=$sign&_=${System.currentTimeMillis()}")
+                .header("User-Agent", UA)
+                .header("Referer", "https://y.qq.com/")
+                .header("Origin", "https://y.qq.com")
+                .apply { if (cleanCookie.isNotBlank()) header("Cookie", cleanCookie) }
+                .post(bodyStr.toRequestBody(JSON_MEDIA))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (text.isBlank()) null else JSONObject(text)
+            }
+        }.onFailure {
+            Log.w(TAG, "postSignedMusicu failed", it)
+        }.getOrNull()
+    }
+
+    /** 云端收藏 / 取消收藏 QQ 音乐歌曲（写入「我喜欢」歌单 dirId=201）。 */
+    suspend fun likeTrack(track: Track, like: Boolean, cookie: String): Boolean = withContext(Dispatchers.IO) {
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        val uin = extractUin(clean)
+        if (clean.isBlank() || uin == "0") {
+            Log.w(TAG, "likeTrack aborted: missing cookie or uin")
+            return@withContext false
+        }
+
+        val keyForGtk = extractCookieValue(clean, "qm_keyst", "qqmusic_key", "p_skey", "skey")
+        val gtk = if (keyForGtk.isNotBlank()) calcGtk(keyForGtk) else 5381
+        val songIdLong = resolveNumericSongId(track, clean, gtk)
+        var tid = cachedLikedTid
+        if (tid <= 0L) {
+            tid = fetchUserPlaylists(clean)
+                .firstOrNull { it.isUserLiked }
+                ?.id?.toLongOrNull() ?: 0L
+            if (tid > 0L) cachedLikedTid = tid
+        }
+
+        // 1) 主通道：musics.fcg (带 zzc 签名) -> music.musicasset.PlaylistDetailWrite (AddSonglist / DelSonglist)
+        if (songIdLong > 0L) {
+            val method = if (like) "AddSonglist" else "DelSonglist"
+            val songObj = JSONObject()
+                .put("songType", 0)
+                .put("songId", songIdLong)
+            val paramObj = JSONObject()
+                .put("dirId", 201)
+                .put("bFmtUtf8", true)
+                .put("v_songInfo", JSONArray().put(songObj))
+                .apply { if (tid > 0L) put("tid", tid) }
+            val payload = JSONObject()
+                .put("comm", buildAuthComm(clean, gtk))
+                .put(
+                    "req",
+                    JSONObject()
+                        .put("module", "music.musicasset.PlaylistDetailWrite")
+                        .put("method", method)
+                        .put("param", paramObj)
+                )
+            val json = postSignedMusicu(payload, clean)
+            val topCode = json?.optInt("code", -1) ?: -1
+            val reqObj = json?.optJSONObject("req")
+            val reqCode = reqObj?.optInt("code", -1) ?: -1
+            val retCode = reqObj?.optJSONObject("data")?.optInt("retCode", 0) ?: 0
+            Log.i(TAG, "likeTrack musics.fcg PlaylistDetailWrite.$method songId=$songIdLong tid=$tid top=$topCode req=$reqCode ret=$retCode body=${reqObj?.toString()?.take(200)}")
+            if (topCode == 0 && reqCode == 0 && retCode == 0) return@withContext true
+        } else {
+            Log.w(TAG, "likeTrack: unable to resolve numeric songId for id=${track.id} mid=${track.mid}")
+        }
+
+        // 2) 回退经典网页写接口
+        val songMid = track.mid.ifBlank { track.id }
+        val fallbackId = if (songIdLong > 0L) songIdLong.toString() else track.id
+        runCatching {
+            val req = if (like) {
+                val form = FormBody.Builder()
+                    .add("loginUin", uin)
+                    .add("hostUin", "0")
+                    .add("format", "json")
+                    .add("inCharset", "utf8")
+                    .add("outCharset", "utf-8")
+                    .add("platform", "yqq.post")
+                    .add("g_tk", gtk.toString())
+                    .add("midlist", songMid)
+                    .add("typelist", "13")
+                    .add("dirid", "201")
+                    .add("addtype", "")
+                    .add("formsender", "4")
+                    .add("source", "153")
+                    .add("r2", "0")
+                    .add("r3", "1")
+                    .add("utf8", "1")
+                    .build()
+                Request.Builder()
+                    .url("https://c.y.qq.com/splcloud/fcgi-bin/fcg_music_add2songdir.fcg?g_tk=$gtk")
+                    .header("User-Agent", UA)
+                    .header("Referer", "https://y.qq.com/")
+                    .header("Cookie", clean)
+                    .post(form)
+                    .build()
+            } else {
+                val form = FormBody.Builder()
+                    .add("uin", uin)
+                    .add("loginUin", uin)
+                    .add("hostUin", "0")
+                    .add("format", "json")
+                    .add("inCharset", "utf8")
+                    .add("outCharset", "utf-8")
+                    .add("platform", "yqq.post")
+                    .add("g_tk", gtk.toString())
+                    .add("g_tk_new_20200303", gtk.toString())
+                    .add("ids", fallbackId)
+                    .add("types", "3")
+                    .add("dirid", "201")
+                    .add("from", "1")
+                    .add("formsender", "4")
+                    .add("source", "153")
+                    .add("utf8", "1")
+                    .build()
+                Request.Builder()
+                    .url("https://c.y.qq.com/qzone/fcg-bin/fcg_music_delbatchsong.fcg?g_tk=$gtk&g_tk_new_20200303=$gtk")
+                    .header("User-Agent", UA)
+                    .header("Referer", "https://y.qq.com/portal/profile.html")
+                    .header("Origin", "https://y.qq.com")
+                    .header("Cookie", clean)
+                    .post(form)
+                    .build()
+            }
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                Log.i(TAG, "likeTrack legacy like=$like resp=${text.take(200)}")
+                if (text.isBlank()) return@use false
+                val obj = JSONObject(text)
+                obj.optInt("code", -1) == 0
+            }
+        }.getOrDefault(false)
+    }
+
     suspend fun createWxQrSession(): QQQrSession? = withContext(Dispatchers.IO) {
         runCatching {
             val pageUrl =
@@ -582,6 +814,101 @@ class QQMusicProvider(private val client: OkHttpClient) {
         val arr = json.optJSONObject("detail")?.optJSONObject("data")?.optJSONArray("songInfoList")
             ?: return@withContext emptyList()
         parseMusicuSongs(arr)
+    }
+
+    /**
+     * 拉取 QQ 音乐已登录账号的「每日 30 首」个性化日推（`music.recommend.RecommendFeed.get_recommend_feed`）。
+     * 未登录或接口失败返回空列表，交由上层按优先级降级或回落公共歌单。
+     */
+    suspend fun fetchDailyRecommend(cookie: String): List<Track> = withContext(Dispatchers.IO) {
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        if (clean.isBlank() || extractUin(clean) == "0") return@withContext emptyList()
+        val keyForGtk = extractCookieValue(clean, "qm_keyst", "qqmusic_key", "p_skey", "skey")
+        val gtk = if (keyForGtk.isNotBlank()) calcGtk(keyForGtk) else 5381
+        val payload = JSONObject()
+            .put("comm", buildAuthComm(clean, gtk))
+            .put(
+                "feed",
+                JSONObject()
+                    .put("module", "music.recommend.RecommendFeed")
+                    .put("method", "get_recommend_feed")
+                    .put(
+                        "param",
+                        JSONObject()
+                            .put("direction", 0)
+                            .put("page", 1)
+                            .put("v_cache", JSONArray())
+                            .put("v_uniq", JSONArray())
+                            .put("s_num", 0)
+                    )
+            )
+        val json = postMusicu(payload, clean)
+        val shelves = json?.optJSONObject("feed")
+            ?.optJSONObject("data")
+            ?.optJSONArray("v_shelf")
+        var dailyDissId = ""
+        if (shelves != null) {
+            outer@ for (s in 0 until shelves.length()) {
+                val niches = shelves.optJSONObject(s)?.optJSONArray("v_niche") ?: continue
+                for (n in 0 until niches.length()) {
+                    val cards = niches.optJSONObject(n)?.optJSONArray("v_card") ?: continue
+                    for (c in 0 until cards.length()) {
+                        val card = cards.optJSONObject(c) ?: continue
+                        val title = card.optString("title")
+                        val sub = card.optString("sub_title")
+                        val id = card.optString("id")
+                        if (id.isNotBlank() &&
+                            (title.contains("每日30首") || title.contains("每日推荐") || sub.contains("每日30首"))
+                        ) {
+                            dailyDissId = id
+                            break@outer
+                        }
+                    }
+                }
+            }
+        }
+        if (dailyDissId.isNotBlank()) {
+            val tracks = fetchPlaylistTracks(dailyDissId, clean)
+            Log.i(TAG, "fetchDailyRecommend feed dailyDissId=$dailyDissId count=${tracks.size}")
+            if (tracks.isNotEmpty()) return@withContext tracks.take(30)
+        }
+        emptyList()
+    }
+
+    /**
+     * 拉取 QQ 音乐「猜你喜欢」个性电台（`pf.radiosvr / GetRadiosonglist`，`id = 99`）。
+     * 未登录返回空列表，交由上层按优先级降级或回落公共歌单。
+     */
+    suspend fun fetchPersonalFm(cookie: String): List<Track> = withContext(Dispatchers.IO) {
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        if (clean.isBlank() || extractUin(clean) == "0") return@withContext emptyList()
+        val keyForGtk = extractCookieValue(clean, "qm_keyst", "qqmusic_key", "p_skey", "skey")
+        val gtk = if (keyForGtk.isNotBlank()) calcGtk(keyForGtk) else 5381
+        val payload = JSONObject()
+            .put("comm", buildAuthComm(clean, gtk))
+            .put(
+                "radio",
+                JSONObject()
+                    .put("module", "pf.radiosvr")
+                    .put("method", "GetRadiosonglist")
+                    .put(
+                        "param",
+                        JSONObject()
+                            .put("id", 99)
+                            .put("firstplay", 1)
+                            .put("num", 20)
+                    )
+            )
+        val json = postMusicu(payload, clean)
+        val trackList = json?.optJSONObject("radio")
+            ?.optJSONObject("data")
+            ?.optJSONArray("track_list")
+        if (trackList != null && trackList.length() > 0) {
+            val parsed = parseMusicuSongs(trackList)
+            Log.i(TAG, "fetchPersonalFm radio99 count=${parsed.size}")
+            if (parsed.isNotEmpty()) return@withContext parsed
+        }
+        emptyList()
     }
 
     suspend fun fetchRecommendedPlaylists(cookie: String): List<Playlist> = withContext(Dispatchers.IO) {

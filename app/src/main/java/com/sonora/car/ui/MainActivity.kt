@@ -29,6 +29,7 @@ class MainActivity : AppCompatActivity() {
 
     private val fragments = mutableMapOf<String, Fragment>()
     private var currentTag: String = TAG_DISCOVER
+    private var lastMiniTrackKey: String? = null
 
     companion object {
         const val TAG_DISCOVER = "discover"
@@ -100,6 +101,9 @@ class MainActivity : AppCompatActivity() {
         binding.btnMiniPrev.setOnClickListener { app.playback.playPrevious() }
         binding.btnMiniPlay.setOnClickListener { app.playback.togglePlayPause() }
         binding.btnMiniNext.setOnClickListener { app.playback.playNext() }
+        binding.btnMiniQueue.setOnClickListener {
+            PlayQueueDialog.show(this, app, this)
+        }
     }
 
     private fun setupQuickTheme() {
@@ -174,16 +178,25 @@ class MainActivity : AppCompatActivity() {
             app.playback.state.collectLatest { st ->
                 val track = st.currentTrack
                 if (track != null) {
+                    val showSource = st.actualPlaySource ?: track.source
                     binding.miniTitle.text = track.title
-                    binding.miniArtist.text = st.errorMessage ?: "${track.artist} · ${track.source.displayName}"
-                    if (track.coverUrl.isNotBlank()) {
-                        binding.miniCover.load(track.coverUrl) {
-                            crossfade(true)
-                            transformations(RoundedCornersTransformation(14f))
+                    binding.miniArtist.text = st.errorMessage ?: "${track.artist} · ${showSource.displayName}"
+                    if (lastMiniTrackKey != track.uniqueKey) {
+                        lastMiniTrackKey = track.uniqueKey
+                        if (track.coverUrl.isNotBlank()) {
+                            binding.miniCover.load(track.coverUrl) {
+                                crossfade(true)
+                                transformations(RoundedCornersTransformation(14f))
+                            }
+                        } else {
+                            binding.miniCover.setImageDrawable(null)
                         }
-                    } else {
-                        binding.miniCover.setImageDrawable(null)
                     }
+                } else if (lastMiniTrackKey != null || binding.miniTitle.text != "Sonora · 选一首歌开始播放") {
+                    lastMiniTrackKey = null
+                    binding.miniTitle.text = "Sonora · 选一首歌开始播放"
+                    binding.miniArtist.text = "标准 MediaSession 已就绪"
+                    binding.miniCover.setImageDrawable(null)
                 }
                 binding.btnMiniPlay.setImageResource(
                     if (st.isPlaying) R.drawable.ic_pause else R.drawable.ic_play

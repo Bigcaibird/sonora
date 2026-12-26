@@ -18,6 +18,10 @@
     <color name="source_netease_bg">#29E53935</color>
     <color name="source_qq">#1DB954</color>
     <color name="source_qq_bg">#291DB954</color>
+    <color name="source_kugou">#38BDF8</color>
+    <color name="source_kugou_bg">#2938BDF8</color>
+    <color name="source_kuwo">#FBBF24</color>
+    <color name="source_kuwo_bg">#29FBBF24</color>
     <color name="brand_coral">#FF4D5A</color>
     <color name="brand_amber">#FF8A2B</color>
 </resources>

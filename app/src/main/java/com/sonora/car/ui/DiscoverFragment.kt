@@ -26,7 +26,10 @@ import com.sonora.car.databinding.FragmentDiscoverBinding
 import com.sonora.car.model.ChartItem
 import com.sonora.car.model.MusicSource
 import com.sonora.car.model.Playlist
+import com.sonora.car.model.SourceRoutingMode
 import com.sonora.car.model.Track
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -41,13 +44,22 @@ class DiscoverFragment : Fragment() {
     private var activeCategory = "夜晚"
 
     private var dailyTracks: List<Track> = emptyList()
+    private var dailySource: MusicSource? = null
+    private var dailyPersonalized: Boolean = false
     private var fmTracks: List<Track> = emptyList()
+    private var fmSource: MusicSource? = null
+    private var fmPersonalized: Boolean = false
     private var recentTracks: List<Track> = emptyList()
     private var topArtists: List<String> = emptyList()
     private var recPlaylists: List<Playlist> = emptyList()
     private var charts: List<ChartItem> = emptyList()
     private var categoryPlaylists: List<Playlist> = emptyList()
     private var detailTracks: List<Track> = emptyList()
+    private var discoverLoadJob: kotlinx.coroutines.Job? = null
+    private var feedSwitchJob: kotlinx.coroutines.Job? = null
+    private var feedSwitchTarget: MusicSource? = null
+    private var isFeedLoading: Boolean = false
+    private var wasOnlyActive: Boolean? = null
 
     private lateinit var detailAdapter: TrackAdapter
     private val categoryTags = listOf("夜晚", "驾车", "华语", "粤语", "欧美", "轻音乐", "民谣", "流行")
@@ -77,6 +89,8 @@ class DiscoverFragment : Fragment() {
         binding.dsrcAll.setOnClickListener { setSourceFilter(null) }
         binding.dsrcNetease.setOnClickListener { setSourceFilter(MusicSource.NETEASE) }
         binding.dsrcQQ.setOnClickListener { setSourceFilter(MusicSource.QQ) }
+        binding.dsrcKugou.setOnClickListener { setSourceFilter(MusicSource.KUGOU) }
+        binding.dsrcKuwo.setOnClickListener { setSourceFilter(MusicSource.KUWO) }
         binding.btnRefreshDiscover.setOnClickListener { loadDiscoverData(forceRefresh = true) }
 
         binding.btnDetailBack.setOnClickListener {
@@ -98,16 +112,33 @@ class DiscoverFragment : Fragment() {
         // Hydrate immediately from repository cache if available (survives Day/Night recreate)
         app.repository.cachedDiscover?.let { snap ->
             dailyTracks = snap.dailyTracks
+            dailySource = snap.dailySource
+            dailyPersonalized = snap.dailyPersonalized
             fmTracks = snap.fmTracks
+            fmSource = snap.fmSource
+            fmPersonalized = snap.fmPersonalized
             recPlaylists = snap.recPlaylists
             charts = snap.charts
         }
 
+        syncSourceFilterBar()
         switchSubTab("foryou")
         loadDiscoverData(forceRefresh = false)
     }
 
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (!hidden && _binding != null) {
+            syncSourceFilterBar()
+            if (app.repository.cachedDiscover == null) {
+                loadDiscoverData(forceRefresh = true)
+            }
+        }
+    }
+
     override fun onDestroyView() {
+        discoverLoadJob?.cancel()
+        feedSwitchJob?.cancel()
         super.onDestroyView()
         _binding = null
     }
@@ -132,34 +163,120 @@ class DiscoverFragment : Fragment() {
         renderCurrentTab()
     }
 
-    private fun setSourceFilter(src: MusicSource?) {
+    private fun syncSourceFilterBar() {
+        val prefs = app.store.getUserPrefs()
+        val onlyActive = prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE
+        val activeSrc = prefs.activeSource
+        val pairs = listOf(
+            null to binding.dsrcAll,
+            MusicSource.NETEASE to binding.dsrcNetease,
+            MusicSource.QQ to binding.dsrcQQ,
+            MusicSource.KUGOU to binding.dsrcKugou,
+            MusicSource.KUWO to binding.dsrcKuwo
+        )
+        pairs.forEach { (s, tv) ->
+            tv.visibility = if (onlyActive && s != activeSrc) View.GONE else View.VISIBLE
+        }
+        val effectiveFilter = when {
+            onlyActive -> activeSrc
+            wasOnlyActive == true -> null
+            else -> sourceFilter
+        }
+        wasOnlyActive = onlyActive
+        setSourceFilter(effectiveFilter, reloadFeed = false)
+    }
+
+    private fun setSourceFilter(src: MusicSource?, reloadFeed: Boolean = true) {
+        val changed = sourceFilter != src
         sourceFilter = src
         val activeFg = ContextCompat.getColor(requireContext(), R.color.car_accent_fg)
         val inactiveFg = ContextCompat.getColor(requireContext(), R.color.car_text_2)
         listOf(
             null to binding.dsrcAll,
             MusicSource.NETEASE to binding.dsrcNetease,
-            MusicSource.QQ to binding.dsrcQQ
+            MusicSource.QQ to binding.dsrcQQ,
+            MusicSource.KUGOU to binding.dsrcKugou,
+            MusicSource.KUWO to binding.dsrcKuwo
         ).forEach { (s, tv) ->
             val on = s == src
             tv.setBackgroundResource(if (on) R.drawable.bg_pill_active else R.drawable.bg_pill)
             tv.setTextColor(if (on) activeFg else inactiveFg)
         }
         renderCurrentTab()
+        if (reloadFeed && changed) {
+            reloadFeedsForFilter(src)
+        }
+    }
+
+    private fun reloadFeedsForFilter(src: MusicSource?) {
+        feedSwitchJob?.cancel()
+        feedSwitchTarget = src
+        isFeedLoading = true
+        if (src != null) {
+            if (dailySource != src) {
+                dailyTracks = emptyList()
+                dailySource = null
+                dailyPersonalized = false
+            }
+            if (fmSource != src) {
+                fmTracks = emptyList()
+                fmSource = null
+                fmPersonalized = false
+            }
+            renderCurrentTab()
+        }
+        feedSwitchJob = viewLifecycleOwner.lifecycleScope.launch {
+            val (daily, fm) = coroutineScope {
+                val dailyDef = async { app.repository.fetchDailyRecommendWithMeta(src) }
+                val fmDef = async { app.repository.fetchPersonalFmWithMeta(src) }
+                dailyDef.await() to fmDef.await()
+            }
+            if (_binding == null || sourceFilter != src) return@launch
+            isFeedLoading = false
+            dailyTracks = daily.tracks
+            dailySource = daily.source
+            dailyPersonalized = daily.personalized
+            fmTracks = fm.tracks
+            fmSource = fm.source
+            fmPersonalized = fm.personalized
+            renderCurrentTab()
+        }
     }
 
     private fun loadDiscoverData(forceRefresh: Boolean) {
+        discoverLoadJob?.cancel()
         binding.tvDiscoverStatus.text = if (forceRefresh) "正在刷新推荐..." else "同步中..."
-        viewLifecycleOwner.lifecycleScope.launch {
+        discoverLoadJob = viewLifecycleOwner.lifecycleScope.launch {
             val snap = app.repository.loadDiscoverSnapshot(forceRefresh)
             recentTracks = app.repository.getRecentTracks()
             topArtists = app.repository.getTopLocalArtists()
             if (_binding == null) return@launch
-            dailyTracks = snap.dailyTracks
-            fmTracks = snap.fmTracks
             recPlaylists = snap.recPlaylists
             charts = snap.charts
-            binding.tvDiscoverStatus.text = "网易云 & QQ 实时推荐"
+            val prefs = app.store.getUserPrefs()
+            val currentFilter = sourceFilter
+            val snapMatchesCurrentFilter = currentFilter == null ||
+                (prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE && currentFilter == prefs.activeSource)
+            if (snapMatchesCurrentFilter) {
+                feedSwitchJob?.cancel()
+                feedSwitchTarget = currentFilter
+                isFeedLoading = false
+                dailyTracks = snap.dailyTracks
+                dailySource = snap.dailySource
+                dailyPersonalized = snap.dailyPersonalized
+                fmTracks = snap.fmTracks
+                fmSource = snap.fmSource
+                fmPersonalized = snap.fmPersonalized
+            } else if (forceRefresh || !(feedSwitchJob?.isActive == true && feedSwitchTarget == currentFilter)) {
+                if (forceRefresh || dailySource != currentFilter || fmSource != currentFilter) {
+                    reloadFeedsForFilter(currentFilter)
+                }
+            }
+            binding.tvDiscoverStatus.text = if (prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE) {
+                "已限定音源 · ${prefs.activeSource.displayName}"
+            } else {
+                "按优先级展示（主音源：${prefs.activeSource.displayName}）"
+            }
             renderCurrentTab()
         }
     }
@@ -215,24 +332,48 @@ class DiscoverFragment : Fragment() {
             ).apply { bottomMargin = dp(18) }
         }
 
+        val filteredDaily = dailyTracks.filter { sourceFilter == null || it.source == sourceFilter }
+        val filteredFm = fmTracks.filter { sourceFilter == null || it.source == sourceFilter }
+        val matchedDailySource = dailySource?.takeIf { sourceFilter == null || it == sourceFilter }
+            ?: filteredDaily.firstOrNull()?.source
+        val matchedDailyPersonalized = dailyPersonalized && matchedDailySource != null && matchedDailySource == dailySource
+        val dailySrcName = matchedDailySource?.displayName
+        val dailySubtitle = when {
+            isFeedLoading && filteredDaily.isEmpty() -> "正在加载${sourceFilter?.displayName ?: ""}每日推荐..."
+            dailySrcName != null && matchedDailyPersonalized -> "$dailySrcName · 专属每日推荐"
+            dailySrcName != null -> "$dailySrcName · 公共歌单精选"
+            else -> "登录账号获取专属每日推荐"
+        }
+        val matchedFmSource = fmSource?.takeIf { sourceFilter == null || it == sourceFilter }
+            ?: filteredFm.firstOrNull()?.source
+        val matchedFmPersonalized = fmPersonalized && matchedFmSource != null && matchedFmSource == fmSource
+        val fmSrcName = matchedFmSource?.displayName
+
         heroRow.addView(
             buildHeroCard(
                 badge = "每日推荐",
-                title = "今日精选 ${dailyTracks.size.coerceAtLeast(30)} 首",
-                subtitle = if (app.repository.getAccount(MusicSource.NETEASE).loggedIn) "基于你的账号口味生成" else "登录网易云获取专属日推",
+                title = "今日精选 ${filteredDaily.size.coerceAtLeast(30)} 首",
+                subtitle = dailySubtitle,
                 bgRes = R.drawable.bg_hero_daily,
                 onCardClick = {
-                    openCollectionDetail("每日推荐", "双平台精选") { dailyTracks.ifEmpty { app.repository.fetchDailyRecommend() } }
+                    openCollectionDetail("每日推荐", dailySubtitle) {
+                        filteredDaily.ifEmpty { app.repository.fetchDailyRecommend(sourceFilter) }
+                    }
                 },
                 onPlayClick = {
-                    if (dailyTracks.isNotEmpty()) app.playback.playQueue(dailyTracks, 0)
-                    else openCollectionDetail("每日推荐", "双平台精选") { app.repository.fetchDailyRecommend() }
+                    if (filteredDaily.isNotEmpty()) app.playback.playQueue(filteredDaily, 0)
+                    else openCollectionDetail("每日推荐", dailySubtitle) {
+                        app.repository.fetchDailyRecommend(sourceFilter)
+                    }
                 }
             ),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = dp(14) }
         )
 
-        val fmNext = fmTracks.firstOrNull()?.let { "${it.title} - ${it.artist}" } ?: "无限漫游 · 随时切歌"
+        val fmNext = filteredFm.firstOrNull()?.let {
+            val tag = if (matchedFmPersonalized) "${it.source.displayName} · 专属" else "${it.source.displayName} · 公共"
+            "${it.title} - ${it.artist} · $tag"
+        } ?: if (isFeedLoading) "正在加载${sourceFilter?.displayName ?: ""}电台..." else "无限漫游 · 随时切歌"
         heroRow.addView(
             buildHeroCard(
                 badge = "猜你喜欢 · FM",
@@ -240,12 +381,17 @@ class DiscoverFragment : Fragment() {
                 subtitle = fmNext,
                 bgRes = R.drawable.bg_hero_fm,
                 onCardClick = {
-                    openCollectionDetail("猜你喜欢 · 漫游电台", "私人 FM") { fmTracks.ifEmpty { app.repository.fetchPersonalFm() } }
+                    val fmLabel = if (fmSrcName != null) {
+                        if (matchedFmPersonalized) "$fmSrcName · 专属猜你喜欢" else "$fmSrcName · 公共精选"
+                    } else "个性电台"
+                    openCollectionDetail("猜你喜欢 · 漫游电台", fmLabel) {
+                        filteredFm.ifEmpty { app.repository.fetchPersonalFm(sourceFilter) }
+                    }
                 },
                 onPlayClick = {
-                    if (fmTracks.isNotEmpty()) app.playback.playQueue(fmTracks, 0)
+                    if (filteredFm.isNotEmpty()) app.playback.playQueue(filteredFm, 0)
                     else viewLifecycleOwner.lifecycleScope.launch {
-                        val t = app.repository.fetchPersonalFm()
+                        val t = app.repository.fetchPersonalFm(sourceFilter)
                         if (t.isNotEmpty()) app.playback.playQueue(t, 0)
                     }
                 }
@@ -270,7 +416,7 @@ class DiscoverFragment : Fragment() {
         )
         root.addView(heroRow)
 
-        val filteredPicks = dailyTracks.filter { sourceFilter == null || it.source == sourceFilter }.take(6)
+        val filteredPicks = filteredDaily.take(6)
         if (filteredPicks.isNotEmpty()) {
             root.addView(buildSectionTitle("猜你喜欢 · 点按即播"))
             for (rowIdx in 0 until 2) {

@@ -179,13 +179,24 @@
 
             <TextView
                 android:id="@+id/btnNpMode"
-                android:layout_width="54dp"
-                android:layout_height="54dp"
+                android:layout_width="50dp"
+                android:layout_height="50dp"
                 android:background="@drawable/bg_pill"
                 android:gravity="center"
                 android:text="循环"
                 android:textColor="@color/car_text_2"
                 android:textSize="13sp" />
+
+            <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btnNpQueue"
+                android:layout_width="50dp"
+                android:layout_height="50dp"
+                android:background="@drawable/bg_pill"
+                android:contentDescription="播放列表"
+                android:src="@drawable/ic_queue"
+                android:tint="@color/car_text_2" />
         </LinearLayout>
     </LinearLayout>
 

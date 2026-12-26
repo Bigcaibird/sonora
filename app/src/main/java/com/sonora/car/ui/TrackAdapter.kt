@@ -32,7 +32,9 @@ class TrackAdapter(
 
     fun submitTracks(newItems: List<Track>, currentKey: String? = playingKey) {
         playingKey = currentKey
-        submitList(newItems)
+        submitList(newItems) {
+            if (itemCount > 0) notifyItemRangeChanged(0, itemCount)
+        }
     }
 
     fun updatePlayingKey(key: String?) {
@@ -70,14 +72,14 @@ class TrackAdapter(
         b.tvSubtitle.text = if (track.album.isNotBlank()) "${track.artist} · ${track.album}" else track.artist
         b.tvDuration.text = track.formatDuration()
 
-        val badgeColor = ContextCompat.getColor(
-            ctx,
-            if (track.source == MusicSource.NETEASE) R.color.source_netease else R.color.source_qq
-        )
-        val badgeBg = ContextCompat.getColor(
-            ctx,
-            if (track.source == MusicSource.NETEASE) R.color.source_netease_bg else R.color.source_qq_bg
-        )
+        val (badgeColorRes, badgeBgRes) = when (track.source) {
+            MusicSource.NETEASE -> R.color.source_netease to R.color.source_netease_bg
+            MusicSource.QQ -> R.color.source_qq to R.color.source_qq_bg
+            MusicSource.KUGOU -> R.color.source_kugou to R.color.source_kugou_bg
+            MusicSource.KUWO -> R.color.source_kuwo to R.color.source_kuwo_bg
+        }
+        val badgeColor = ContextCompat.getColor(ctx, badgeColorRes)
+        val badgeBg = ContextCompat.getColor(ctx, badgeBgRes)
         b.tvSource.text = track.source.displayName
         b.tvSource.setTextColor(badgeColor)
         b.tvSource.background = GradientDrawable().apply {

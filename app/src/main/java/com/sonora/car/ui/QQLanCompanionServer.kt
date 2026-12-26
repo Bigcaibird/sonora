@@ -18,7 +18,10 @@ import java.net.URLDecoder
  */
 class QQLanCompanionServer(
     private val scope: CoroutineScope,
-    private val onCookieReceived: (String) -> Unit
+    private val onCookieReceived: (String) -> Unit,
+    private val pageTitle: String = "Sonora 车机 · QQ 音乐配对",
+    private val pageHint: String = "粘贴 y.qq.com 的 Cookie（含 uin 和 qm_keyst）一键发送到车机：",
+    private val placeholder: String = "uin=...; qm_keyst=..."
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -59,7 +62,7 @@ class QQLanCompanionServer(
                                 onCookieReceived(decoded)
                                 writeHttp(sock.getOutputStream(), "<h3>已发送到 Sonora 车机，请在车机屏幕查看同步状态。</h3>")
                             } else {
-                                writeHttp(sock.getOutputStream(), FORM_HTML)
+                                writeHttp(sock.getOutputStream(), buildFormHtml())
                             }
                         }
                     }
@@ -96,13 +99,11 @@ class QQLanCompanionServer(
         null
     }.getOrNull()
 
-    companion object {
-        private const val FORM_HTML = """
-            <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>Sonora QQ 音乐配对</title>
-            <style>body{font-family:sans-serif;padding:24px;background:#0b0d11;color:#f3f5f8}textarea{width:100%;height:140px;border-radius:12px;padding:12px;background:#1a202c;color:#fff;border:1px solid #334155}button{margin-top:14px;width:100%;height:48px;border-radius:12px;border:none;background:#1db954;color:#fff;font-size:16px;font-weight:bold}</style>
-            </head><body><h2>Sonora 车机 · QQ 音乐配对</h2><p>粘贴 y.qq.com 的 Cookie（含 uin 和 qm_keyst）一键发送到车机：</p>
-            <form method="POST"><textarea name="cookie" placeholder="uin=...; qm_keyst=..."></textarea><button type="submit">发送到车机</button></form></body></html>
-        """
-    }
+    private fun buildFormHtml(): String = """
+        <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>$pageTitle</title>
+        <style>body{font-family:sans-serif;padding:24px;background:#0b0d11;color:#f3f5f8}textarea{width:100%;height:140px;border-radius:12px;padding:12px;background:#1a202c;color:#fff;border:1px solid #334155}button{margin-top:14px;width:100%;height:48px;border-radius:12px;border:none;background:#1db954;color:#fff;font-size:16px;font-weight:bold}</style>
+        </head><body><h2>$pageTitle</h2><p>$pageHint</p>
+        <form method="POST"><textarea name="cookie" placeholder="$placeholder"></textarea><button type="submit">发送到车机</button></form></body></html>
+    """.trimIndent()
 }

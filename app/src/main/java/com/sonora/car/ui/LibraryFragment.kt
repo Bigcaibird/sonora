@@ -60,6 +60,8 @@ class LibraryFragment : Fragment() {
         binding.fltAll.setOnClickListener { setFilter(null) }
         binding.fltNetease.setOnClickListener { setFilter(MusicSource.NETEASE) }
         binding.fltQQ.setOnClickListener { setFilter(MusicSource.QQ) }
+        binding.fltKugou.setOnClickListener { setFilter(MusicSource.KUGOU) }
+        binding.fltKuwo.setOnClickListener { setFilter(MusicSource.KUWO) }
         binding.btnSyncPlaylists.setOnClickListener { syncPlaylists() }
         binding.btnPlayAllLibrary.setOnClickListener {
             if (currentTracks.isNotEmpty()) app.playback.playQueue(currentTracks, 0)
@@ -100,7 +102,9 @@ class LibraryFragment : Fragment() {
         listOf(
             null to binding.fltAll,
             MusicSource.NETEASE to binding.fltNetease,
-            MusicSource.QQ to binding.fltQQ
+            MusicSource.QQ to binding.fltQQ,
+            MusicSource.KUGOU to binding.fltKugou,
+            MusicSource.KUWO to binding.fltKuwo
         ).forEach { (s, tv) ->
             val on = s == src
             tv.setBackgroundResource(if (on) R.drawable.bg_pill_active else R.drawable.bg_pill)

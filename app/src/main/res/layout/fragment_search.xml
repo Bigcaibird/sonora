@@ -29,7 +29,7 @@
                 android:layout_height="match_parent"
                 android:layout_weight="1"
                 android:background="@null"
-                android:hint="搜索歌名、歌手（同时检索网易云 &amp; QQ）"
+                android:hint="搜索歌名、歌手（网易云 / QQ / 酷狗 / 酷我）"
                 android:imeOptions="actionSearch"
                 android:inputType="text"
                 android:singleLine="true"
@@ -52,37 +52,59 @@
 
         <TextView
             android:id="@+id/ssAll"
-            android:layout_width="76dp"
+            android:layout_width="64dp"
             android:layout_height="48dp"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:background="@drawable/bg_pill_active"
             android:gravity="center"
             android:text="全部"
             android:textColor="@color/car_accent_fg"
-            android:textSize="14sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/ssNetease"
-            android:layout_width="84dp"
+            android:layout_width="70dp"
             android:layout_height="48dp"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
             android:text="网易云"
             android:textColor="@color/car_text_2"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/ssQQ"
-            android:layout_width="76dp"
+            android:layout_width="60dp"
             android:layout_height="48dp"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:background="@drawable/bg_pill"
             android:gravity="center"
             android:text="QQ"
             android:textColor="@color/car_text_2"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/ssKugou"
+            android:layout_width="64dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_pill"
+            android:gravity="center"
+            android:text="酷狗"
+            android:textColor="@color/car_text_2"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/ssKuwo"
+            android:layout_width="64dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_pill"
+            android:gravity="center"
+            android:text="酷我"
+            android:textColor="@color/car_text_2"
+            android:textSize="13sp" />
     </LinearLayout>
 
     <!-- Quick car search chips (less typing while parked) -->

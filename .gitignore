@@ -3,6 +3,7 @@ build/
 app/build/
 local.properties
 keystore/
+releases/
 *.iml
 .idea/
 .DS_Store

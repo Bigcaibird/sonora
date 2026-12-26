@@ -5,11 +5,40 @@ import org.json.JSONObject
 
 enum class MusicSource(val id: String, val displayName: String) {
     NETEASE("netease", "网易云"),
-    QQ("qq", "QQ音乐");
+    QQ("qq", "QQ音乐"),
+    KUGOU("kugou", "酷狗"),
+    KUWO("kuwo", "酷我");
 
     companion object {
+        val DEFAULT_PRIORITY: List<MusicSource> = listOf(NETEASE, QQ, KUGOU, KUWO)
+
         fun fromId(id: String?): MusicSource =
             entries.firstOrNull { it.id == id } ?: NETEASE
+
+        fun normalizePriority(raw: List<MusicSource>): List<MusicSource> {
+            val out = LinkedHashSet<MusicSource>(entries.size)
+            raw.forEach { out.add(it) }
+            DEFAULT_PRIORITY.forEach { out.add(it) }
+            return out.toList()
+        }
+
+        fun parsePriorityString(raw: String?): List<MusicSource> {
+            if (raw.isNullOrBlank()) return DEFAULT_PRIORITY
+            val parsed = raw.split(",")
+                .map { it.trim() }
+                .mapNotNull { id -> entries.firstOrNull { it.id == id } }
+            return normalizePriority(parsed)
+        }
+    }
+}
+
+enum class SourceRoutingMode(val id: String, val label: String) {
+    PRIORITY_FALLBACK("priority_fallback", "优先级兜底"),
+    ONLY_ACTIVE("only_active", "仅用当前音源");
+
+    companion object {
+        fun fromId(id: String?): SourceRoutingMode =
+            entries.firstOrNull { it.id == id } ?: PRIORITY_FALLBACK
     }
 }
 
@@ -164,8 +193,39 @@ data class UserPrefs(
     val duckOnNav: Boolean = true,
     val lyricSizeSp: Float = 26f,
     val cacheLimitMb: Int = 2048,
-    val autoSyncOnBoot: Boolean = true
-)
+    val autoSyncOnBoot: Boolean = true,
+    val sourceMode: SourceRoutingMode = SourceRoutingMode.PRIORITY_FALLBACK,
+    val activeSource: MusicSource = MusicSource.NETEASE,
+    val sourcePriority: List<MusicSource> = MusicSource.DEFAULT_PRIORITY
+) {
+    /** 规范化后的四源优先级列表（保证主音源 activeSource 位于优先级第 1 位）。 */
+    fun normalizedPriority(): List<MusicSource> {
+        val base = MusicSource.normalizePriority(sourcePriority)
+        return if (base.firstOrNull() == activeSource) {
+            base
+        } else {
+            listOf(activeSource) + base.filter { it != activeSource }
+        }
+    }
+
+    /** 当前生效的音源顺序：仅用当前音源模式只返回单源，优先级模式按优先级高→低返回全部四源。 */
+    fun effectiveSources(): List<MusicSource> = when (sourceMode) {
+        SourceRoutingMode.ONLY_ACTIVE -> listOf(activeSource)
+        SourceRoutingMode.PRIORITY_FALLBACK -> normalizedPriority()
+    }
+
+    /** 切换当前主音源并同步将其置顶为最高优先级。 */
+    fun withActiveSource(source: MusicSource): UserPrefs {
+        val newOrder = listOf(source) + MusicSource.normalizePriority(sourcePriority).filter { it != source }
+        return copy(activeSource = source, sourcePriority = newOrder)
+    }
+
+    /** 更新优先级排序并同步将首位设为当前主音源。 */
+    fun withSourcePriority(order: List<MusicSource>): UserPrefs {
+        val normalized = MusicSource.normalizePriority(order)
+        return copy(activeSource = normalized.first(), sourcePriority = normalized)
+    }
+}
 
 data class QrSession(
     val source: MusicSource,

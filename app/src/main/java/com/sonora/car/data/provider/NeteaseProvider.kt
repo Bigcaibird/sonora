@@ -345,7 +345,23 @@ class NeteaseProvider(private val client: OkHttpClient) {
             .put("alg", "itembased")
             .put("time", 3)
         val (json, _) = postWeapi("/weapi/radio/like", payload, cookie)
-        json?.optInt("code", -1) == 200
+        val code = json?.optInt("code", -1) ?: -1
+        android.util.Log.i("NeteaseProvider", "likeTrack id=$trackId like=$like code=$code body=${json?.toString()?.take(180)}")
+        code == 200
+    }
+
+    suspend fun fetchLikeIds(uid: String, cookie: String): Set<String>? = withContext(Dispatchers.IO) {
+        if (uid.isBlank() || cookie.isBlank()) return@withContext null
+        val payload = JSONObject().put("uid", uid)
+        val (json, _) = postWeapi("/weapi/song/like/get", payload, cookie)
+        if (json?.optInt("code", -1) != 200) return@withContext null
+        val arr = json.optJSONArray("ids") ?: return@withContext emptySet()
+        val set = HashSet<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val id = arr.optLong(i, -1L)
+            if (id > 0L) set.add(id.toString())
+        }
+        set
     }
 
     private fun parseTracksArray(arr: JSONArray): List<Track> {

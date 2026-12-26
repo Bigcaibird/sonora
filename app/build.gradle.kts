@@ -11,8 +11,8 @@ android {
         applicationId = "com.sonora.car"
         minSdk = 26
         targetSdk = 29
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 7
+        versionName = "0.2.5"
         resourceConfigurations += listOf("zh", "en")
     }
 
