@@ -55,11 +55,17 @@ class SettingsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        activeTab = savedInstanceState?.getString("settings_active_tab") ?: activeTab
         binding.stabAccounts.setOnClickListener { switchGroup("accounts") }
         binding.stabPlayback.setOnClickListener { switchGroup("playback") }
         binding.stabAppearance.setOnClickListener { switchGroup("appearance") }
         binding.stabStorage.setOnClickListener { switchGroup("storage") }
-        switchGroup("accounts")
+        switchGroup(activeTab)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("settings_active_tab", activeTab)
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
@@ -835,17 +841,17 @@ class SettingsFragment : Fragment() {
                 Triple("跟随车机", prefs.themePolicy == ThemePolicy.AUTO) {
                     app.store.saveUserPrefs(app.store.getUserPrefs().copy(themePolicy = ThemePolicy.AUTO))
                     app.applyThemePolicy(ThemePolicy.AUTO)
-                    requireActivity().recreate()
+                    renderSettingsBody()
                 },
                 Triple("始终夜间", prefs.themePolicy == ThemePolicy.NIGHT) {
                     app.store.saveUserPrefs(app.store.getUserPrefs().copy(themePolicy = ThemePolicy.NIGHT))
                     app.applyThemePolicy(ThemePolicy.NIGHT)
-                    requireActivity().recreate()
+                    renderSettingsBody()
                 },
                 Triple("始终日间", prefs.themePolicy == ThemePolicy.DAY) {
                     app.store.saveUserPrefs(app.store.getUserPrefs().copy(themePolicy = ThemePolicy.DAY))
                     app.applyThemePolicy(ThemePolicy.DAY)
-                    requireActivity().recreate()
+                    renderSettingsBody()
                 }
             )
         ))

@@ -101,7 +101,8 @@ data class Playlist(
     val trackCount: Int = 0,
     val playCountText: String = "",
     val tracks: List<Track> = emptyList(),
-    val isUserLiked: Boolean = false
+    val isUserLiked: Boolean = false,
+    val isCollected: Boolean = false
 ) {
     val uniqueKey: String get() = "${source.id}:$id"
 
@@ -114,6 +115,7 @@ data class Playlist(
         put("trackCount", trackCount)
         put("playCountText", playCountText)
         put("isUserLiked", isUserLiked)
+        put("isCollected", isCollected)
         put("tracks", JSONArray().apply { tracks.forEach { put(it.toJson()) } })
     }
 
@@ -135,7 +137,8 @@ data class Playlist(
                 trackCount = obj.optInt("trackCount", list.size),
                 playCountText = obj.optString("playCountText"),
                 tracks = list,
-                isUserLiked = obj.optBoolean("isUserLiked", false)
+                isUserLiked = obj.optBoolean("isUserLiked", false),
+                isCollected = obj.optBoolean("isCollected", false)
             )
         }
     }

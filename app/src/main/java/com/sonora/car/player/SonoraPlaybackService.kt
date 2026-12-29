@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -408,8 +409,12 @@ class SonoraPlaybackService : MediaSessionService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent != null && (intent.action == ACTION_VOICE_PLAY || intent.action == Intent.ACTION_MEDIA_BUTTON)) {
+            // 语音起播与系统 MediaButtonReceiver 均通过 startForegroundService() 拉起服务，
+            // 必须同步履行 startForeground() 契约后立即静默移除，防止 10s 后触发 ANR 强杀。
+            satisfyForegroundContractSilently()
+        }
         if (intent?.action == ACTION_VOICE_PLAY) {
-            ensureVoiceForeground()
             val favorite = intent.getBooleanExtra(EXTRA_FAVORITE, false)
             val query = intent.getStringExtra(EXTRA_QUERY)?.trim().orEmpty()
             val sourceId = intent.getStringExtra(EXTRA_SOURCE)?.trim().orEmpty()
@@ -427,24 +432,38 @@ class SonoraPlaybackService : MediaSessionService() {
         return super.onStartCommand(intent, flags, startId)
     }
 
-    private fun ensureVoiceForeground() {
+    private fun satisfyForegroundContractSilently() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         runCatching {
-            val channelId = "sonora_voice_playback"
+            val channelId = "sonora_silent_fgs"
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (nm.getNotificationChannel(channelId) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(channelId, "Sonora 播放服务", NotificationManager.IMPORTANCE_LOW)
-                )
+                val channel = NotificationChannel(
+                    channelId,
+                    "Sonora 后台服务",
+                    NotificationManager.IMPORTANCE_MIN
+                ).apply {
+                    setSound(null, null)
+                    enableLights(false)
+                    enableVibration(false)
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
             }
             val notif: Notification = NotificationCompat.Builder(this, channelId)
                 .setSmallIcon(com.sonora.car.R.mipmap.ic_launcher)
                 .setContentTitle("Sonora")
-                .setContentText("正在准备播放...")
-                .setOngoing(true)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setSilent(true)
                 .build()
             startForeground(1001, notif)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            nm.cancel(1001)
         }
+    }
+
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        // 车机端已有独立媒体卡片与系统状态管理，禁用 Media3 默认播放/暂停系统通知弹窗。
     }
 
     private fun requestFocus() {

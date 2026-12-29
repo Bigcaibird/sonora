@@ -149,7 +149,7 @@ class QQMusicProvider(private val client: OkHttpClient) {
     suspend fun fetchLikedTrackKeys(cookie: String): Set<String>? = withContext(Dispatchers.IO) {
         val clean = SonoraStore.sanitizeCookie(cookie)
         if (clean.isBlank() || extractUin(clean) == "0") return@withContext null
-        val playlists = fetchUserPlaylists(clean)
+        val playlists = fetchUserPlaylists(clean, includeCollected = false)
         val liked = playlists.firstOrNull { it.isUserLiked } ?: return@withContext emptySet()
         liked.id.toLongOrNull()?.takeIf { it > 0L }?.let { cachedLikedTid = it }
         val tracks = fetchPlaylistTracks(liked.id, clean)
@@ -219,7 +219,7 @@ class QQMusicProvider(private val client: OkHttpClient) {
         val songIdLong = resolveNumericSongId(track, clean, gtk)
         var tid = cachedLikedTid
         if (tid <= 0L) {
-            tid = fetchUserPlaylists(clean)
+            tid = fetchUserPlaylists(clean, includeCollected = false)
                 .firstOrNull { it.isUserLiked }
                 ?.id?.toLongOrNull() ?: 0L
             if (tid > 0L) cachedLikedTid = tid
@@ -444,6 +444,7 @@ class QQMusicProvider(private val client: OkHttpClient) {
                     val mId = data.optLong("musicid", 0L).takeIf { it > 0L }?.toString()
                         ?: data.optString("uin")
                     val wxUnion = data.optString("wxunionid")
+                    val encUin = data.optString("encryptUin").ifBlank { data.optString("encrypt_uin") }
                     if (mKey.isNotBlank()) {
                         cookieMap["qm_keyst"] = mKey
                         cookieMap["qqmusic_key"] = mKey
@@ -453,6 +454,9 @@ class QQMusicProvider(private val client: OkHttpClient) {
                     }
                     if (wxUnion.isNotBlank()) {
                         cookieMap["wxunionid"] = wxUnion
+                    }
+                    if (encUin.isNotBlank()) {
+                        cookieMap["euin"] = encUin
                     }
                     cookieMap["login_type"] = "2"
                 }
@@ -633,12 +637,16 @@ class QQMusicProvider(private val client: OkHttpClient) {
                     val mKey = data.optString("musickey").ifBlank { data.optString("qm_keyst") }
                     val mId = data.optLong("musicid", 0L).takeIf { it > 0L }?.toString()
                         ?: data.optString("uin")
+                    val encUin = data.optString("encryptUin").ifBlank { data.optString("encrypt_uin") }
                     if (mKey.isNotBlank()) {
                         cookieMap["qm_keyst"] = mKey
                         cookieMap["qqmusic_key"] = mKey
                     }
                     if (mId.isNotBlank()) {
                         cookieMap["uin"] = mId
+                    }
+                    if (encUin.isNotBlank()) {
+                        cookieMap["euin"] = encUin
                     }
                 }
             }
@@ -675,11 +683,16 @@ class QQMusicProvider(private val client: OkHttpClient) {
         )
     }
 
-    suspend fun fetchUserPlaylists(cookie: String): List<Playlist> = withContext(Dispatchers.IO) {
+    suspend fun fetchUserPlaylists(
+        cookie: String,
+        includeCollected: Boolean = true
+    ): List<Playlist> = withContext(Dispatchers.IO) {
         val clean = SonoraStore.sanitizeCookie(cookie)
         val uin = extractUin(clean)
         if (uin == "0") return@withContext emptyList()
         val result = mutableListOf<Playlist>()
+        val seenIds = HashSet<String>()
+        var profileEuin = ""
         runCatching {
             val req = Request.Builder()
                 .url("https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&cid=205360838&userid=$uin&reqfrom=1")
@@ -690,11 +703,16 @@ class QQMusicProvider(private val client: OkHttpClient) {
                 .build()
             client.newCall(req).execute().use { resp ->
                 val data = JSONObject(resp.body?.string().orEmpty()).optJSONObject("data") ?: return@use
+                val creator = data.optJSONObject("creator")
+                if (creator != null) {
+                    profileEuin = creator.optString("encrypt_uin")
+                        .ifBlank { creator.optString("encryptUin") }
+                }
                 val myMusic = data.optJSONArray("mymusic")
                 if (myMusic != null && myMusic.length() > 0) {
                     val liked = myMusic.getJSONObject(0)
                     val id = liked.optString("id")
-                    if (id.isNotBlank() && id != "0") {
+                    if (id.isNotBlank() && id != "0" && seenIds.add(id)) {
                         result.add(
                             Playlist(
                                 id = id,
@@ -713,27 +731,265 @@ class QQMusicProvider(private val client: OkHttpClient) {
                     for (i in 0 until dissList.length()) {
                         val d = dissList.getJSONObject(i)
                         val id = d.optString("dissid")
-                        if (id.isBlank()) continue
+                        if (id.isBlank() || id == "0" || !seenIds.add(id)) continue
+                        val subtitle = d.optNonNullString("subtitle").ifBlank { "QQ 自建歌单" }
+                        val songCnt = d.optInt("song_cnt", 0).takeIf { it > 0 }
+                            ?: d.optInt("songnum", 0).takeIf { it > 0 }
+                            ?: Regex("(\\d+)\\s*首").find(subtitle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                            ?: 0
                         result.add(
                             Playlist(
                                 id = id,
                                 source = MusicSource.QQ,
                                 title = d.optString("title"),
-                                description = d.optString("subtitle", "QQ 自建歌单"),
+                                description = subtitle,
                                 coverUrl = d.optString("picurl").replace("http://", "https://"),
-                                trackCount = d.optInt("song_cnt", 0)
+                                trackCount = songCnt
                             )
                         )
                     }
                 }
             }
-        }.onFailure { Log.w(TAG, "fetchUserPlaylists failed", it) }
+        }.onFailure { Log.w(TAG, "fetchUserPlaylists homepage failed", it) }
+
+        if (includeCollected) {
+            var euin = profileEuin.ifBlank {
+                extractCookieValue(clean, "euin", "encrypt_uin", "encryptUin")
+            }
+            if (euin.isBlank()) {
+                for (own in result.take(3)) {
+                    euin = resolveEuinFromPlaylist(own.id, clean)
+                    if (euin.isNotBlank()) break
+                }
+            }
+            val collected = fetchCollectedPlaylists(clean, uin, euin)
+            var addedCollected = 0
+            for (pl in collected) {
+                if (seenIds.add(pl.id)) {
+                    result.add(pl)
+                    addedCollected++
+                }
+            }
+            Log.i(TAG, "fetchUserPlaylists uin=$uin total=${result.size} collected=$addedCollected hasEuin=${euin.isNotBlank()}")
+        }
         result
     }
 
+    private fun JSONObject.optNonNullString(vararg keys: String): String {
+        for (k in keys) {
+            if (!isNull(k)) {
+                val v = optString(k, "").trim()
+                if (v.isNotBlank()) return v
+            }
+        }
+        return ""
+    }
+
+    /** 通过自建歌单详情（song_num=0）补查当前账号的 encrypt_uin，兼容旧登录态 Cookie 无 euin 的情况。 */
+    private fun resolveEuinFromPlaylist(dissId: String, cleanCookie: String): String {
+        val tid = dissId.toLongOrNull() ?: return ""
+        if (tid <= 0L) return ""
+        val keyForGtk = extractCookieValue(cleanCookie, "qm_keyst", "qqmusic_key", "p_skey", "skey")
+        val gtk = if (keyForGtk.isNotBlank()) calcGtk(keyForGtk) else 5381
+        val payload = JSONObject()
+            .put("comm", buildAuthComm(cleanCookie, gtk))
+            .put(
+                "req",
+                JSONObject()
+                    .put("module", "music.srfDissInfo.DissInfo")
+                    .put("method", "CgiGetDiss")
+                    .put(
+                        "param",
+                        JSONObject()
+                            .put("disstid", tid)
+                            .put("dirid", 0)
+                            .put("song_begin", 0)
+                            .put("song_num", 0)
+                            .put("userinfo", true)
+                            .put("orderlist", true)
+                            .put("onlysonglist", false)
+                    )
+            )
+        val dirInfo = postMusicu(payload, cleanCookie)
+            ?.optJSONObject("req")
+            ?.optJSONObject("data")
+            ?.optJSONObject("dirinfo")
+            ?: return ""
+        return dirInfo.optNonNullString("encrypt_uin", "encryptUin")
+            .ifBlank { dirInfo.optJSONObject("creator")?.optNonNullString("encrypt_uin", "encryptUin").orEmpty() }
+    }
+
+    /**
+     * 拉取 QQ 音乐用户收藏的他人歌单（双通道）：
+     * 1) 主通道：u.y.qq.com/cgi-bin/musicu.fcg -> music.musicasset.PlaylistFavRead / CgiGetPlaylistFavInfo（QQ/微信登录均适用）
+     * 2) 回退通道：c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?reqtype=3（无需 euin）
+     */
+    private fun fetchCollectedPlaylists(
+        cleanCookie: String,
+        uin: String,
+        euin: String
+    ): List<Playlist> {
+        val keyForGtk = extractCookieValue(cleanCookie, "qm_keyst", "qqmusic_key", "p_skey", "skey")
+        val gtk = if (keyForGtk.isNotBlank()) calcGtk(keyForGtk) else 5381
+
+        // 1) 主通道：新版 musicu.fcg RPC
+        if (euin.isNotBlank()) {
+            val rpcList = fetchCollectedPlaylistsViaMusicu(cleanCookie, gtk, euin)
+            if (rpcList.isNotEmpty()) return rpcList
+        }
+
+        // 2) 回退通道：经典 Web CGI
+        return fetchCollectedPlaylistsViaLegacyCgi(cleanCookie, uin, gtk)
+    }
+
+    private fun fetchCollectedPlaylistsViaMusicu(
+        cleanCookie: String,
+        gtk: Int,
+        euin: String
+    ): List<Playlist> {
+        val out = mutableListOf<Playlist>()
+        val seen = HashSet<String>()
+        val pageSize = 50
+        var offset = 0
+        for (page in 0 until 5) {
+            val payload = JSONObject()
+                .put("comm", buildAuthComm(cleanCookie, gtk))
+                .put(
+                    "req",
+                    JSONObject()
+                        .put("module", "music.musicasset.PlaylistFavRead")
+                        .put("method", "CgiGetPlaylistFavInfo")
+                        .put(
+                            "param",
+                            JSONObject()
+                                .put("uin", euin)
+                                .put("offset", offset)
+                                .put("size", pageSize)
+                        )
+                )
+            val json = postMusicu(payload, cleanCookie) ?: break
+            val reqObj = json.optJSONObject("req") ?: break
+            val reqCode = reqObj.optInt("code", -1)
+            val data = reqObj.optJSONObject("data")
+            if (reqCode != 0 || data == null) {
+                Log.w(TAG, "fetchCollectedPlaylistsViaMusicu page=$page reqCode=$reqCode")
+                break
+            }
+            val delIds = HashSet<String>()
+            val delArr = data.optJSONArray("v_delTids")
+            if (delArr != null) {
+                for (i in 0 until delArr.length()) {
+                    val v = delArr.optLong(i, 0L)
+                    if (v > 0L) delIds.add(v.toString())
+                }
+            }
+            val list = data.optJSONArray("v_list") ?: break
+            if (list.length() == 0) break
+            for (i in 0 until list.length()) {
+                val item = list.optJSONObject(i) ?: continue
+                val id = item.optLong("tid", 0L).takeIf { it > 0L }?.toString()
+                    ?: item.optNonNullString("tid", "id", "dissid")
+                if (id.isBlank() || id == "0" || id in delIds || !seen.add(id)) continue
+                val title = item.optNonNullString("name", "title", "dirName", "dissname")
+                if (title.isBlank()) continue
+                val cover = item.optNonNullString("logo", "picurl", "albumPicUrl")
+                    .replace("http://", "https://")
+                val songNum = item.optInt("songnum", item.optInt("songNum", 0))
+                val creatorNick = item.optNonNullString("nickname")
+                val desc = if (creatorNick.isNotBlank()) "QQ 收藏歌单 · $creatorNick" else "QQ 收藏歌单"
+                out.add(
+                    Playlist(
+                        id = id,
+                        source = MusicSource.QQ,
+                        title = title,
+                        description = desc,
+                        coverUrl = cover,
+                        trackCount = songNum,
+                        isCollected = true
+                    )
+                )
+            }
+            val hasMore = data.optInt("hasmore", 0) == 1
+            offset += list.length()
+            if (!hasMore) break
+        }
+        Log.i(TAG, "fetchCollectedPlaylistsViaMusicu count=${out.size}")
+        return out
+    }
+
+    private fun fetchCollectedPlaylistsViaLegacyCgi(
+        cleanCookie: String,
+        uin: String,
+        gtk: Int
+    ): List<Playlist> {
+        val out = mutableListOf<Playlist>()
+        val seen = HashSet<String>()
+        val pageSize = 50
+        var sin = 0
+        for (page in 0 until 8) {
+            val ein = sin + pageSize - 1
+            val nextSin = runCatching {
+                val url =
+                    "https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?" +
+                        "ct=20&cid=205360956&userid=$uin&reqtype=3&sin=$sin&ein=$ein&format=json&g_tk=$gtk"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", UA)
+                    .header("Referer", "https://y.qq.com/")
+                    .header("Cookie", cleanCookie)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    val code = root.optInt("code", -1)
+                    val data = root.optJSONObject("data")
+                    if (code != 0 || data == null) {
+                        Log.w(TAG, "fetchCollectedPlaylistsViaLegacyCgi page=$page code=$code msg=${root.optString("msg")}")
+                        return@use -1
+                    }
+                    val totalDiss = data.optInt("totaldiss", 0)
+                    val cdList = data.optJSONArray("cdlist") ?: return@use -1
+                    if (cdList.length() == 0) return@use -1
+                    for (i in 0 until cdList.length()) {
+                        val d = cdList.optJSONObject(i) ?: continue
+                        val id = d.optLong("dissid", 0L).takeIf { it > 0L }?.toString()
+                            ?: d.optNonNullString("dissid", "tid")
+                        if (id.isBlank() || id == "0" || !seen.add(id)) continue
+                        val title = d.optNonNullString("dissname", "title", "name")
+                        if (title.isBlank()) continue
+                        val cover = d.optNonNullString("logo", "picurl")
+                            .replace("http://", "https://")
+                        val songNum = d.optInt("songnum", d.optInt("song_cnt", 0))
+                        val creatorNick = d.optNonNullString("nickname")
+                        val desc = if (creatorNick.isNotBlank()) "QQ 收藏歌单 · $creatorNick" else "QQ 收藏歌单"
+                        out.add(
+                            Playlist(
+                                id = id,
+                                source = MusicSource.QQ,
+                                title = title,
+                                description = desc,
+                                coverUrl = cover,
+                                trackCount = songNum,
+                                isCollected = true
+                            )
+                        )
+                    }
+                    val advanced = sin + cdList.length()
+                    if (advanced < totalDiss) advanced else -1
+                }
+            }.onFailure {
+                Log.w(TAG, "fetchCollectedPlaylistsViaLegacyCgi page=$page failed", it)
+            }.getOrDefault(-1)
+            if (nextSin <= sin) break
+            sin = nextSin
+        }
+        Log.i(TAG, "fetchCollectedPlaylistsViaLegacyCgi count=${out.size}")
+        return out
+    }
+
     suspend fun fetchPlaylistTracks(dissId: String, cookie: String): List<Track> = withContext(Dispatchers.IO) {
-        runCatching {
-            val clean = SonoraStore.sanitizeCookie(cookie)
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        val legacy = runCatching {
             val url = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid=$dissId&format=json"
             val req = Request.Builder()
                 .url(url)
@@ -749,6 +1005,39 @@ class QQMusicProvider(private val client: OkHttpClient) {
                 parseLegacySongList(songs)
             }
         }.getOrDefault(emptyList())
+        if (legacy.isNotEmpty()) return@withContext legacy
+
+        // 回退新版 musicu.fcg CgiGetDiss（部分收藏歌单/新版歌单旧接口可能返回空）
+        val tid = dissId.toLongOrNull() ?: return@withContext emptyList()
+        if (tid <= 0L) return@withContext emptyList()
+        val keyForGtk = extractCookieValue(clean, "qm_keyst", "qqmusic_key", "p_skey", "skey")
+        val gtk = if (keyForGtk.isNotBlank()) calcGtk(keyForGtk) else 5381
+        val comm = if (clean.isNotBlank() && extractUin(clean) != "0") buildAuthComm(clean, gtk) else buildComm(clean)
+        val payload = JSONObject()
+            .put("comm", comm)
+            .put(
+                "req",
+                JSONObject()
+                    .put("module", "music.srfDissInfo.DissInfo")
+                    .put("method", "CgiGetDiss")
+                    .put(
+                        "param",
+                        JSONObject()
+                            .put("disstid", tid)
+                            .put("dirid", 0)
+                            .put("song_begin", 0)
+                            .put("song_num", 300)
+                            .put("userinfo", true)
+                            .put("orderlist", true)
+                            .put("onlysonglist", false)
+                    )
+            )
+        val songArr = postMusicu(payload, clean)
+            ?.optJSONObject("req")
+            ?.optJSONObject("data")
+            ?.optJSONArray("songlist")
+            ?: return@withContext emptyList()
+        parseMusicuSongs(songArr)
     }
 
     suspend fun fetchTopLists(cookie: String): List<ChartItem> = withContext(Dispatchers.IO) {

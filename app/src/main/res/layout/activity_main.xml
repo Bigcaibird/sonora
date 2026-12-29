@@ -7,6 +7,7 @@
 
     <!-- Left driver-side navigation rail (108dp = 162px @240dpi, large touch targets) -->
     <LinearLayout
+        android:id="@+id/navRail"
         android:layout_width="108dp"
         android:layout_height="match_parent"
         android:background="@color/car_surface"
@@ -177,102 +178,108 @@
             android:layout_height="0dp"
             android:layout_weight="1" />
 
-        <!-- Persistent bottom mini player bar (84dp high, 56dp controls) -->
+        <!-- Persistent bottom mini player bar (84dp content + bottom inset behind transparent nav bar) -->
         <LinearLayout
             android:id="@+id/miniPlayerBar"
             android:layout_width="match_parent"
-            android:layout_height="84dp"
+            android:layout_height="wrap_content"
             android:background="@color/car_dock_bg"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="24dp">
+            android:orientation="vertical">
 
             <LinearLayout
-                android:id="@+id/miniPlayerInfo"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
+                android:layout_width="match_parent"
+                android:layout_height="84dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:clickable="true"
-                android:focusable="true">
-
-                <ImageView
-                    android:id="@+id/miniCover"
-                    android:layout_width="54dp"
-                    android:layout_height="54dp"
-                    android:background="@drawable/bg_card_selected"
-                    android:scaleType="centerCrop" />
+                android:paddingHorizontal="24dp">
 
                 <LinearLayout
+                    android:id="@+id/miniPlayerInfo"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="16dp"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:clickable="true"
+                    android:focusable="true">
 
-                    <TextView
-                        android:id="@+id/miniTitle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:text="Sonora · 选一首歌开始播放"
-                        android:textColor="@color/car_text"
-                        android:textSize="17sp"
-                        android:textStyle="bold" />
+                    <ImageView
+                        android:id="@+id/miniCover"
+                        android:layout_width="54dp"
+                        android:layout_height="54dp"
+                        android:background="@drawable/bg_card_selected"
+                        android:scaleType="centerCrop" />
 
-                    <TextView
-                        android:id="@+id/miniArtist"
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:text="标准 MediaSession 已就绪"
-                        android:textColor="@color/car_text_2"
-                        android:textSize="13sp" />
+                        android:layout_marginStart="16dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/miniTitle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="Sonora · 选一首歌开始播放"
+                            android:textColor="@color/car_text"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/miniArtist"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="标准 MediaSession 已就绪"
+                            android:textColor="@color/car_text_2"
+                            android:textSize="13sp" />
+                    </LinearLayout>
                 </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnMiniPrev"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:layout_marginEnd="12dp"
+                    android:background="@drawable/bg_pill"
+                    android:contentDescription="上一曲"
+                    android:src="@drawable/ic_prev"
+                    android:tint="@color/car_text" />
+
+                <ImageButton
+                    android:id="@+id/btnMiniPlay"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:layout_marginEnd="12dp"
+                    android:background="@drawable/bg_pill_active"
+                    android:contentDescription="播放暂停"
+                    android:src="@drawable/ic_play"
+                    android:tint="@color/car_accent_fg" />
+
+                <ImageButton
+                    android:id="@+id/btnMiniNext"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:layout_marginEnd="12dp"
+                    android:background="@drawable/bg_pill"
+                    android:contentDescription="下一曲"
+                    android:src="@drawable/ic_next"
+                    android:tint="@color/car_text" />
+
+                <ImageButton
+                    android:id="@+id/btnMiniQueue"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:background="@drawable/bg_pill"
+                    android:contentDescription="播放列表"
+                    android:src="@drawable/ic_queue"
+                    android:tint="@color/car_text" />
             </LinearLayout>
-
-            <ImageButton
-                android:id="@+id/btnMiniPrev"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:layout_marginEnd="12dp"
-                android:background="@drawable/bg_pill"
-                android:contentDescription="上一曲"
-                android:src="@drawable/ic_prev"
-                android:tint="@color/car_text" />
-
-            <ImageButton
-                android:id="@+id/btnMiniPlay"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:layout_marginEnd="12dp"
-                android:background="@drawable/bg_pill_active"
-                android:contentDescription="播放暂停"
-                android:src="@drawable/ic_play"
-                android:tint="@color/car_accent_fg" />
-
-            <ImageButton
-                android:id="@+id/btnMiniNext"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:layout_marginEnd="12dp"
-                android:background="@drawable/bg_pill"
-                android:contentDescription="下一曲"
-                android:src="@drawable/ic_next"
-                android:tint="@color/car_text" />
-
-            <ImageButton
-                android:id="@+id/btnMiniQueue"
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:background="@drawable/bg_pill"
-                android:contentDescription="播放列表"
-                android:src="@drawable/ic_queue"
-                android:tint="@color/car_text" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

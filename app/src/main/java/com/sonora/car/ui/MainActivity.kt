@@ -1,16 +1,22 @@
 package com.sonora.car.ui
 
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.util.DisplayMetrics
 import android.view.View
+import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import coil.load
@@ -30,6 +36,8 @@ class MainActivity : AppCompatActivity() {
     private val fragments = mutableMapOf<String, Fragment>()
     private var currentTag: String = TAG_DISCOVER
     private var lastMiniTrackKey: String? = null
+    private var lastBottomInset: Int = 0
+    private var baseFragBottomPadding: Int = 0
 
     companion object {
         const val TAG_DISCOVER = "discover"
@@ -41,21 +49,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun attachBaseContext(newBase: Context) {
-        val config = Configuration(newBase.resources.configuration)
         val dm = newBase.resources.displayMetrics
         // Lynk & Co 820A is 1920x1080 @ 160dpi (1dp = 1px), making standard dp/sp too tiny at driving distance.
-        // Scale to 240dpi (1.5x -> 1280x720dp logical canvas) so all text, icons, and buttons match OEM car scale.
+        // Scale to 240dpi (1.5x -> 1280x720dp logical canvas) using a sparse Configuration so uiMode stays live
+        // and AppCompatDelegate DayNight (FOLLOW_SYSTEM / YES / NO) resolves without stale uiMode overrides.
         if (dm.widthPixels >= 1600 && dm.densityDpi <= 180) {
-            config.densityDpi = DisplayMetrics.DENSITY_HIGH // 240dpi (1.5x)
-            config.fontScale = 1.0f
+            val overrideConfig = Configuration()
+            overrideConfig.densityDpi = DisplayMetrics.DENSITY_HIGH // 240dpi (1.5x)
+            overrideConfig.fontScale = 1.0f
+            super.attachBaseContext(newBase.createConfigurationContext(overrideConfig))
+        } else {
+            super.attachBaseContext(newBase)
         }
-        super.attachBaseContext(newBase.createConfigurationContext(config))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyImmersiveSystemBars()
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applySystemBarInsets()
 
         app.playback.connect()
         setupNav()
@@ -65,6 +78,83 @@ class MainActivity : AppCompatActivity() {
 
         switchTab(savedInstanceState?.getString("current_tab") ?: TAG_DISCOVER)
         handleExternalIntent(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyImmersiveSystemBars() {
+        window.clearFlags(
+            WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+        )
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        var flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        if (!isNightModeActive()) {
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
+        }
+        window.decorView.systemUiVisibility = flags
+    }
+
+    private fun applySystemBarInsets() {
+        val root = binding.root
+        val navRail = binding.navRail
+        val fragContainer = binding.fragmentContainer
+        val miniBar = binding.miniPlayerBar
+        val baseNavTop = navRail.paddingTop
+        val baseNavBottom = navRail.paddingBottom
+        val baseFragTop = fragContainer.paddingTop
+        baseFragBottomPadding = fragContainer.paddingBottom
+        val baseMiniBottom = miniBar.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            lastBottomInset = sysBars.bottom
+            navRail.setPadding(
+                navRail.paddingLeft,
+                baseNavTop + sysBars.top,
+                navRail.paddingRight,
+                baseNavBottom + sysBars.bottom
+            )
+            miniBar.setPadding(
+                miniBar.paddingLeft,
+                miniBar.paddingTop,
+                miniBar.paddingRight,
+                baseMiniBottom + sysBars.bottom
+            )
+            val fragBottom = if (currentTag == TAG_PLAYING) baseFragBottomPadding + sysBars.bottom else baseFragBottomPadding
+            fragContainer.setPadding(
+                fragContainer.paddingLeft,
+                baseFragTop + sysBars.top,
+                fragContainer.paddingRight,
+                fragBottom
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncAutoThemeIfNeeded()
+    }
+
+    private fun syncAutoThemeIfNeeded() {
+        if (app.store.getUserPrefs().themePolicy != ThemePolicy.AUTO) return
+        val um = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val systemNight = when (um?.nightMode) {
+            UiModeManager.MODE_NIGHT_YES -> true
+            UiModeManager.MODE_NIGHT_NO -> false
+            else -> (applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+        if (systemNight != isNightModeActive()) {
+            recreate()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -114,7 +204,6 @@ class MainActivity : AppCompatActivity() {
             val prefs = app.store.getUserPrefs().copy(themePolicy = nextPolicy)
             app.store.saveUserPrefs(prefs)
             app.applyThemePolicy(nextPolicy)
-            recreate()
         }
     }
 
@@ -151,7 +240,15 @@ class MainActivity : AppCompatActivity() {
         tx.commitAllowingStateLoss()
 
         updateNavHighlight(tag)
-        binding.miniPlayerBar.visibility = if (tag == TAG_PLAYING) View.GONE else View.VISIBLE
+        val hideMini = tag == TAG_PLAYING
+        binding.miniPlayerBar.visibility = if (hideMini) View.GONE else View.VISIBLE
+        val fc = binding.fragmentContainer
+        fc.setPadding(
+            fc.paddingLeft,
+            fc.paddingTop,
+            fc.paddingRight,
+            if (hideMini) baseFragBottomPadding + lastBottomInset else baseFragBottomPadding
+        )
     }
 
     private fun updateNavHighlight(activeTag: String) {

@@ -193,8 +193,9 @@ class LibraryFragment : Fragment() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             })
+            val kindLabel = if (pl.isCollected) "收藏 · " else ""
             texts.addView(TextView(requireContext()).apply {
-                text = "${pl.source.displayName} · ${pl.trackCount} 首"
+                text = "${pl.source.displayName} · $kindLabel${pl.trackCount} 首"
                 textSize = 12f
                 setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text_2))
                 maxLines = 1
@@ -206,8 +207,9 @@ class LibraryFragment : Fragment() {
 
     private fun selectPlaylist(pl: Playlist) {
         selectedPlaylistKey = pl.uniqueKey
+        val kindLabel = if (pl.isCollected) "收藏 · " else ""
         binding.tvActivePlTitle.text = pl.title
-        binding.tvActivePlMeta.text = "${pl.source.displayName} · 正在加载曲目..."
+        binding.tvActivePlMeta.text = "${pl.source.displayName} · ${kindLabel}正在加载曲目..."
         if (pl.coverUrl.isNotBlank()) {
             binding.ivActivePlCover.load(pl.coverUrl) {
                 crossfade(true)
@@ -220,7 +222,7 @@ class LibraryFragment : Fragment() {
             val tracks = app.repository.fetchPlaylistTracks(pl)
             if (_binding == null || selectedPlaylistKey != pl.uniqueKey) return@launch
             currentTracks = tracks
-            binding.tvActivePlMeta.text = "${pl.source.displayName} · ${tracks.size} 首歌曲"
+            binding.tvActivePlMeta.text = "${pl.source.displayName} · $kindLabel${tracks.size} 首歌曲"
             trackAdapter.submitTracks(tracks, app.playback.state.value.currentTrack?.uniqueKey)
         }
     }

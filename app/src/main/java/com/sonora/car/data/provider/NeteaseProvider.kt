@@ -150,7 +150,8 @@ class NeteaseProvider(private val client: OkHttpClient) {
                     coverUrl = optimizeCover(obj.optString("coverImgUrl")),
                     trackCount = obj.optInt("trackCount", 0),
                     playCountText = formatCount(obj.optLong("playCount", 0L)),
-                    isUserLiked = i == 0
+                    isUserLiked = i == 0,
+                    isCollected = obj.optBoolean("subscribed", false)
                 )
             )
         }

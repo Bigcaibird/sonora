@@ -2,8 +2,8 @@
 <resources>
     <style name="Theme.Sonora" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowBackground">@color/car_bg</item>
-        <item name="android:statusBarColor">@color/car_surface</item>
-        <item name="android:navigationBarColor">@color/car_surface</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:textColor">@color/car_text</item>
         <item name="android:textColorPrimary">@color/car_text</item>
