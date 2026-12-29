@@ -15,6 +15,8 @@ import com.sonora.car.model.QrPollStatus
 import com.sonora.car.model.QualityPref
 import com.sonora.car.model.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
@@ -29,6 +31,11 @@ import java.util.UUID
 data class QQQrSession(
     val qrsig: String,
     val qrBitmap: Bitmap
+)
+
+data class QQSongUrlResult(
+    val url: String?,
+    val authRejected: Boolean = false
 )
 
 /**
@@ -102,12 +109,18 @@ class QQMusicProvider(private val client: OkHttpClient) {
         return ""
     }
 
+    private fun isWxCookie(clean: String): Boolean {
+        val key = extractCookieValue(clean, "qm_keyst", "qqmusic_key")
+        return extractCookieValue(clean, "wxunionid", "unionid").isNotBlank() ||
+            extractCookieValue(clean, "login_type") == "2" ||
+            key.startsWith("W_X")
+    }
+
     private fun buildAuthComm(cookie: String, gtk: Int): JSONObject {
         val clean = SonoraStore.sanitizeCookie(cookie)
         val uin = extractUin(clean)
         val authst = extractCookieValue(clean, "qm_keyst", "qqmusic_key")
-        val isWx = extractCookieValue(clean, "wxunionid").isNotBlank() ||
-            extractCookieValue(clean, "login_type") == "2"
+        val isWx = isWxCookie(clean)
         return JSONObject()
             .put("ct", 24)
             .put("cv", 4747474)
@@ -144,6 +157,143 @@ class QQMusicProvider(private val client: OkHttpClient) {
 
     @Volatile
     private var cachedLikedTid: Long = 0L
+
+    private val refreshMutex = Mutex()
+    @Volatile
+    private var lastRefreshSuccessMs: Long = 0L
+    @Volatile
+    private var lastRefreshFailMs: Long = 0L
+
+    private fun absorbLoginDataToCookies(
+        data: JSONObject,
+        cookieMap: MutableMap<String, String>,
+        isWx: Boolean
+    ) {
+        val mKey = data.optNonNullString("musickey", "qm_keyst")
+        val mId = data.optLong("musicid", 0L).takeIf { it > 0L }?.toString()
+            ?: data.optNonNullString("str_musicid", "uin")
+        val wxUnion = data.optNonNullString("wxunionid", "unionid")
+        val openId = data.optNonNullString("openid", "wxopenid")
+        val refreshKey = data.optNonNullString("refresh_key")
+        val refreshToken = data.optNonNullString("refresh_token")
+        val accessToken = data.optNonNullString("access_token")
+        val encUin = data.optNonNullString("encryptUin", "encrypt_uin")
+        val expiresIn = data.optLong("keyExpiresIn", 0L)
+        val createTime = data.optLong("musickeyCreateTime", 0L)
+            .takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
+        val expiredAt = data.optLong("expired_at", data.optLong("expired_in", 0L))
+
+        if (mKey.isNotBlank()) {
+            cookieMap["qm_keyst"] = mKey
+            cookieMap["qqmusic_key"] = mKey
+            cookieMap["qm_key_ctime"] = createTime.toString()
+        }
+        if (mId.isNotBlank()) cookieMap["uin"] = mId
+        if (wxUnion.isNotBlank()) cookieMap["wxunionid"] = wxUnion
+        if (openId.isNotBlank()) cookieMap["qm_openid"] = openId
+        if (refreshKey.isNotBlank()) cookieMap["qm_refresh_key"] = refreshKey
+        if (refreshToken.isNotBlank()) cookieMap["qm_refresh_token"] = refreshToken
+        if (accessToken.isNotBlank()) cookieMap["qm_access_token"] = accessToken
+        if (encUin.isNotBlank()) cookieMap["euin"] = encUin
+        if (expiresIn > 0L) cookieMap["qm_key_expires_in"] = expiresIn.toString()
+        if (expiredAt > 0L) cookieMap["qm_expired_at"] = expiredAt.toString()
+        cookieMap["login_type"] = if (isWx) "2" else "1"
+    }
+
+    fun hasRefreshCredentials(cookie: String): Boolean {
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        return extractCookieValue(clean, "qm_refresh_key", "refresh_key").isNotBlank() ||
+            extractCookieValue(clean, "qm_refresh_token", "refresh_token").isNotBlank()
+    }
+
+    /** 判断 QQ 音乐 musickey 是否临近或已经过期（提前 6 小时或四分之一有效期触发续期）。 */
+    fun isCookieNearExpiry(cookie: String): Boolean {
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        val ctime = extractCookieValue(clean, "qm_key_ctime").toLongOrNull() ?: return false
+        val expiresIn = extractCookieValue(clean, "qm_key_expires_in").toLongOrNull() ?: return false
+        if (ctime <= 0L || expiresIn <= 0L) return false
+        val leadSec = minOf(6L * 3600L, expiresIn / 4L)
+        val nowSec = System.currentTimeMillis() / 1000L
+        return nowSec >= ctime + expiresIn - leadSec
+    }
+
+    /**
+     * 使用保存的 refresh_key / refresh_token 无感刷新 QQ 音乐 musickey（`music.login.LoginServer / Login`，`loginMode=2`）。
+     * 成功返回更新后的完整 Cookie 字符串，失败或无刷新凭据返回 null。
+     */
+    suspend fun refreshCookie(cookie: String, force: Boolean = false): String? = withContext(Dispatchers.IO) {
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        if (clean.isBlank() || !hasRefreshCredentials(clean)) return@withContext null
+        refreshMutex.withLock {
+            val now = System.currentTimeMillis()
+            if (now - lastRefreshSuccessMs < 60_000L) return@withLock null
+            val failCooldown = if (force) 5_000L else 15_000L
+            if (now - lastRefreshFailMs < failCooldown) return@withLock null
+
+            val cookieMap = linkedMapOf<String, String>()
+            clean.split(";").forEach { part ->
+                val idx = part.indexOf('=')
+                if (idx > 0) {
+                    val k = part.substring(0, idx).trim()
+                    val v = part.substring(idx + 1).trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) cookieMap[k] = v
+                }
+            }
+            val uin = extractUin(clean)
+            val musickey = extractCookieValue(clean, "qm_keyst", "qqmusic_key")
+            val openId = extractCookieValue(clean, "qm_openid", "openid")
+            val refreshKey = extractCookieValue(clean, "qm_refresh_key", "refresh_key")
+            val refreshToken = extractCookieValue(clean, "qm_refresh_token", "refresh_token")
+            val accessToken = extractCookieValue(clean, "qm_access_token", "access_token")
+            val unionId = extractCookieValue(clean, "wxunionid", "unionid")
+            val expiredAt = extractCookieValue(clean, "qm_expired_at").toLongOrNull() ?: 0L
+            val isWx = isWxCookie(clean)
+
+            val keyForGtk = extractCookieValue(clean, "qm_keyst", "qqmusic_key", "p_skey", "skey")
+            val gtk = if (keyForGtk.isNotBlank()) calcGtk(keyForGtk) else 5381
+
+            val param = JSONObject()
+                .put("openid", openId)
+                .put("refresh_token", refreshToken)
+                .put("musickey", musickey)
+                .put("refresh_key", refreshKey)
+                .put("loginMode", 2)
+                .apply {
+                    if (isWx) {
+                        put("str_musicid", uin)
+                        put("unionid", unionId)
+                    } else {
+                        put("access_token", accessToken)
+                        put("expired_in", expiredAt)
+                        put("musicid", uin.toLongOrNull() ?: 0L)
+                    }
+                }
+
+            val payload = JSONObject()
+                .put("comm", buildAuthComm(clean, gtk))
+                .put(
+                    "req",
+                    JSONObject()
+                        .put("module", "music.login.LoginServer")
+                        .put("method", "Login")
+                        .put("param", param)
+                )
+            val json = postMusicu(payload, clean)
+            val reqObj = json?.optJSONObject("req")
+            val reqCode = reqObj?.optInt("code", -1) ?: -1
+            val data = reqObj?.optJSONObject("data")
+            val newKey = data?.optNonNullString("musickey", "qm_keyst").orEmpty()
+            if (reqCode != 0 || data == null || newKey.isBlank()) {
+                lastRefreshFailMs = System.currentTimeMillis()
+                Log.w(TAG, "refreshCookie failed reqCode=$reqCode isWx=$isWx force=$force")
+                return@withLock null
+            }
+            lastRefreshSuccessMs = System.currentTimeMillis()
+            absorbLoginDataToCookies(data, cookieMap, isWx)
+            Log.i(TAG, "refreshCookie succeeded isWx=$isWx uin=$uin force=$force")
+            cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        }
+    }
 
     /** 拉取 QQ 音乐「我喜欢」歌单的全部歌曲标识（同时包含 songId 与 songMid）。 */
     suspend fun fetchLikedTrackKeys(cookie: String): Set<String>? = withContext(Dispatchers.IO) {
@@ -440,25 +590,7 @@ class QQMusicProvider(private val client: OkHttpClient) {
                 val text = resp.body?.string().orEmpty()
                 val data = JSONObject(text).optJSONObject("req")?.optJSONObject("data")
                 if (data != null) {
-                    val mKey = data.optString("musickey").ifBlank { data.optString("qm_keyst") }
-                    val mId = data.optLong("musicid", 0L).takeIf { it > 0L }?.toString()
-                        ?: data.optString("uin")
-                    val wxUnion = data.optString("wxunionid")
-                    val encUin = data.optString("encryptUin").ifBlank { data.optString("encrypt_uin") }
-                    if (mKey.isNotBlank()) {
-                        cookieMap["qm_keyst"] = mKey
-                        cookieMap["qqmusic_key"] = mKey
-                    }
-                    if (mId.isNotBlank()) {
-                        cookieMap["uin"] = mId
-                    }
-                    if (wxUnion.isNotBlank()) {
-                        cookieMap["wxunionid"] = wxUnion
-                    }
-                    if (encUin.isNotBlank()) {
-                        cookieMap["euin"] = encUin
-                    }
-                    cookieMap["login_type"] = "2"
+                    absorbLoginDataToCookies(data, cookieMap, isWx = true)
                 }
             }
         }
@@ -634,20 +766,7 @@ class QQMusicProvider(private val client: OkHttpClient) {
                 val text = resp.body?.string().orEmpty()
                 val data = JSONObject(text).optJSONObject("req")?.optJSONObject("data")
                 if (data != null) {
-                    val mKey = data.optString("musickey").ifBlank { data.optString("qm_keyst") }
-                    val mId = data.optLong("musicid", 0L).takeIf { it > 0L }?.toString()
-                        ?: data.optString("uin")
-                    val encUin = data.optString("encryptUin").ifBlank { data.optString("encrypt_uin") }
-                    if (mKey.isNotBlank()) {
-                        cookieMap["qm_keyst"] = mKey
-                        cookieMap["qqmusic_key"] = mKey
-                    }
-                    if (mId.isNotBlank()) {
-                        cookieMap["uin"] = mId
-                    }
-                    if (encUin.isNotBlank()) {
-                        cookieMap["euin"] = encUin
-                    }
+                    absorbLoginDataToCookies(data, cookieMap, isWx = false)
                 }
             }
         }
@@ -1264,66 +1383,148 @@ class QQMusicProvider(private val client: OkHttpClient) {
         mediaMid: String,
         quality: QualityPref,
         cookie: String
-    ): String? =
-        withContext(Dispatchers.IO) {
-            if (songMid.isBlank()) return@withContext null
-            val fileMid = mediaMid.ifBlank { songMid }
-            val candidates = when (quality) {
-                QualityPref.SQ -> listOf(
-                    "F000$fileMid.flac",
-                    "M800$fileMid.mp3",
-                    "M500$fileMid.mp3",
-                    "C400$fileMid.m4a"
+    ): String? = resolveSongUrlWithDetail(songMid, mediaMid, quality, cookie).url
+
+    /**
+     * 解析 QQ 音乐可播音频流地址（带鉴权、批量多音质单次 RPC、多 CDN 镜像探活与旧接口兜底）：
+     * 1) 主通道：`music.vkey.GetVkey / UrlGetVkey` + `buildAuthComm`（含 `authst`/`tmeLoginType`/`g_tk`）；
+     * 2) 回退通道：`vkey.GetVkeyServer / CgiGetVkey` + `buildAuthComm`；
+     * 3) 返回 [QQSongUrlResult.authRejected] 便于上层在 `104003` 时自动触发票据刷新并重试。
+     */
+    suspend fun resolveSongUrlWithDetail(
+        songMid: String,
+        mediaMid: String,
+        quality: QualityPref,
+        cookie: String
+    ): QQSongUrlResult = withContext(Dispatchers.IO) {
+        if (songMid.isBlank()) return@withContext QQSongUrlResult(null)
+        val clean = SonoraStore.sanitizeCookie(cookie)
+        val uin = extractUin(clean)
+        val authst = extractCookieValue(clean, "qm_keyst", "qqmusic_key")
+        val keyForGtk = extractCookieValue(clean, "qm_keyst", "qqmusic_key", "p_skey", "skey")
+        val gtk = if (keyForGtk.isNotBlank()) calcGtk(keyForGtk) else 5381
+        val comm = if (uin != "0" && authst.isNotBlank()) buildAuthComm(clean, gtk) else buildComm(clean)
+
+        val fileMid = mediaMid.ifBlank { songMid }
+        val candidates = when (quality) {
+            QualityPref.SQ -> listOf(
+                "F000$fileMid.flac",
+                "M800$fileMid.mp3",
+                "O800$fileMid.ogg",
+                "O600$fileMid.ogg",
+                "M500$fileMid.mp3",
+                "C400$fileMid.m4a"
+            )
+            QualityPref.HQ -> listOf(
+                "M800$fileMid.mp3",
+                "O800$fileMid.ogg",
+                "O600$fileMid.ogg",
+                "M500$fileMid.mp3",
+                "C400$fileMid.m4a"
+            )
+            QualityPref.STD -> listOf(
+                "M500$fileMid.mp3",
+                "O600$fileMid.ogg",
+                "C400$fileMid.m4a"
+            )
+        }
+
+        val songMidArr = JSONArray().apply { repeat(candidates.size) { put(songMid) } }
+        val fileNameArr = JSONArray().apply { candidates.forEach { put(it) } }
+        val songTypeArr = JSONArray().apply { repeat(candidates.size) { put(0) } }
+
+        var sawAuthReject = false
+
+        fun queryBatchVkey(module: String, method: String, channelName: String): String? {
+            val param = JSONObject()
+                .put("guid", "10000")
+                .put("songmid", songMidArr)
+                .put("filename", fileNameArr)
+                .put("songtype", songTypeArr)
+                .put("uin", uin)
+                .put("loginflag", 1)
+                .put("platform", "20")
+                .put("ctx", 0)
+            val payload = JSONObject()
+                .put("comm", comm)
+                .put(
+                    "req_0",
+                    JSONObject()
+                        .put("module", module)
+                        .put("method", method)
+                        .put("param", param)
                 )
-                QualityPref.HQ -> listOf(
-                    "M800$fileMid.mp3",
-                    "M500$fileMid.mp3",
-                    "C400$fileMid.m4a"
-                )
-                QualityPref.STD -> listOf(
-                    "M500$fileMid.mp3",
-                    "C400$fileMid.m4a"
-                )
+            val json = postMusicu(payload, clean) ?: return null
+            val reqObj = json.optJSONObject("req_0") ?: return null
+            if (reqObj.optInt("code", 0) == 104003) sawAuthReject = true
+            val data = reqObj.optJSONObject("data") ?: return null
+            val infoArr = data.optJSONArray("midurlinfo") ?: return null
+
+            // 构建有序去重的 CDN 镜像列表：优先响应 sip，兜底官方 HTTPS/HTTP 节点
+            val mirrors = LinkedHashSet<String>()
+            val sipArr = data.optJSONArray("sip")
+            if (sipArr != null) {
+                for (i in 0 until sipArr.length()) {
+                    val s = sipArr.optString(i).trim()
+                    if (s.startsWith("http")) mirrors.add(if (s.endsWith("/")) s else "$s/")
+                }
             }
-            for (filename in candidates) {
-                val payload = JSONObject()
-                    .put("comm", buildComm(cookie))
-                    .put(
-                        "req_0",
-                        JSONObject()
-                            .put("module", "vkey.GetVkeyServer")
-                            .put("method", "CgiGetVkey")
-                            .put(
-                                "param",
-                                JSONObject()
-                                    .put("guid", "10000")
-                                    .put("songmid", JSONArray().put(songMid))
-                                    .put("filename", JSONArray().put(filename))
-                                    .put("songtype", JSONArray().put(0))
-                                    .put("uin", extractUin(cookie))
-                                    .put("loginflag", 1)
-                                    .put("platform", "20")
-                            )
-                    )
-                val json = postMusicu(payload, cookie) ?: continue
-                val data = json.optJSONObject("req_0")?.optJSONObject("data") ?: continue
-                val purl = data.optJSONArray("midurlinfo")?.optJSONObject(0)?.optString("purl").orEmpty()
-                if (purl.isNotBlank()) {
-                    val sip = data.optJSONArray("sip")?.optString(0).orEmpty()
-                        .ifBlank { "http://aqqmusic.tc.qq.com/" }
-                    val candidateUrl = if (purl.startsWith("http")) purl else sip + purl
+            mirrors.add("https://isure.stream.qqmusic.qq.com/")
+            mirrors.add("http://aqqmusic.tc.qq.com/")
+
+            // 严格按 candidates 音质优先级顺序匹配（按 filename 建索引，防范服务端返回乱序）
+            val byFile = HashMap<String, JSONObject>(infoArr.length())
+            for (i in 0 until infoArr.length()) {
+                val info = infoArr.optJSONObject(i) ?: continue
+                if (info.optInt("result", 0) == 104003) sawAuthReject = true
+                val fn = info.optNonNullString("filename")
+                if (fn.isNotBlank()) byFile[fn] = info
+            }
+            for ((idx, wantFn) in candidates.withIndex()) {
+                val info = byFile[wantFn] ?: infoArr.optJSONObject(idx) ?: continue
+                val purl = info.optNonNullString("purl")
+                if (purl.isBlank()) continue
+                val fn = info.optNonNullString("filename").ifBlank { wantFn }
+                if (purl.startsWith("http")) {
+                    if (isUrlReachable(purl)) {
+                        Log.i(TAG, "resolveSongUrl hit channel=$channelName mid=$songMid file=$fn direct=true")
+                        return purl
+                    }
+                    continue
+                }
+                for (sip in mirrors) {
+                    val candidateUrl = sip + purl
                     if (isUrlReachable(candidateUrl)) {
-                        return@withContext candidateUrl
+                        Log.i(TAG, "resolveSongUrl hit channel=$channelName mid=$songMid file=$fn sip=$sip")
+                        return candidateUrl
                     }
                 }
             }
-            null
+            return null
         }
+
+        // 1) 主通道：新版 music.vkey.GetVkey / UrlGetVkey（带 authst/tmeLoginType 单次批量）
+        queryBatchVkey("music.vkey.GetVkey", "UrlGetVkey", "UrlGetVkey")?.let {
+            return@withContext QQSongUrlResult(it, authRejected = false)
+        }
+
+        // 2) 回退通道：经典 vkey.GetVkeyServer / CgiGetVkey（带 authst 单次批量）
+        queryBatchVkey("vkey.GetVkeyServer", "CgiGetVkey", "CgiGetVkey")?.let {
+            return@withContext QQSongUrlResult(it, authRejected = false)
+        }
+
+        Log.w(
+            TAG,
+            "resolveSongUrl miss mid=$songMid fileMid=$fileMid quality=${quality.id} uin=$uin hasAuth=${authst.isNotBlank()} authRejected=$sawAuthReject"
+        )
+        QQSongUrlResult(null, authRejected = sawAuthReject)
+    }
 
     private fun isUrlReachable(url: String): Boolean = runCatching {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
+            .header("Referer", "https://y.qq.com/")
             .header("Range", "bytes=0-1")
             .get()
             .build()
@@ -1356,10 +1557,10 @@ class QQMusicProvider(private val client: OkHttpClient) {
         val out = mutableListOf<Track>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            val mid = o.optString("mid")
-            val mediaMid = o.optJSONObject("file")?.optString("media_mid").orEmpty().ifBlank { mid }
+            val mid = o.optNonNullString("mid")
+            val mediaMid = o.optJSONObject("file")?.optNonNullString("media_mid").orEmpty().ifBlank { mid }
             val album = o.optJSONObject("album")
-            val albumMid = album?.optString("mid").orEmpty()
+            val albumMid = album?.optNonNullString("mid").orEmpty()
             val singers = o.optJSONArray("singer")
             val artist = buildSingers(singers)
             val cover = if (albumMid.isNotBlank()) {
@@ -1387,9 +1588,9 @@ class QQMusicProvider(private val client: OkHttpClient) {
         val out = mutableListOf<Track>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            val mid = o.optString("songmid")
-            val mediaMid = o.optString("strMediaMid").ifBlank { mid }
-            val albumMid = o.optString("albummid")
+            val mid = o.optNonNullString("songmid")
+            val mediaMid = o.optNonNullString("strMediaMid").ifBlank { mid }
+            val albumMid = o.optNonNullString("albummid")
             val cover = if (albumMid.isNotBlank()) {
                 "https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg"
             } else ""

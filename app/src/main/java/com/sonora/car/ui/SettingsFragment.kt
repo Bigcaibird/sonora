@@ -635,7 +635,7 @@ class SettingsFragment : Fragment() {
             subtitle = if (prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE) {
                 "严格限制仅使用「${prefs.activeSource.displayName}」，不跨平台降级兜底"
             } else {
-                "优先按高优先级音源播放，无版权或不可播时依次向低优先级降级兜底"
+                "歌曲优先直连所属原平台，无法播放时按优先级顺序自动降级兜底"
             },
             options = listOf(
                 Triple("优先级兜底", prefs.sourceMode == SourceRoutingMode.PRIORITY_FALLBACK) {
@@ -738,7 +738,7 @@ class SettingsFragment : Fragment() {
             setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text))
         })
         card.addView(TextView(requireContext()).apply {
-            text = "播放时按以下顺序依次尝试：排在前面的音源优先播放，失败时自动降级到下一位"
+            text = "歌曲优先直连所属原平台，无法播放时按以下顺序自动降级兜底；推荐与搜索仍按此优先级展示"
             textSize = 12f
             setTextColor(ContextCompat.getColor(requireContext(), R.color.car_text_2))
             setPadding(0, dp(3), 0, dp(12))

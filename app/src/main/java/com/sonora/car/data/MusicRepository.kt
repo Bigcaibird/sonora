@@ -154,7 +154,8 @@ class MusicRepository(private val store: SonoraStore) {
         }
         val qqJob = async {
             if (qqAcc.loggedIn) {
-                val list = qq.fetchUserPlaylists(qqAcc.cookie)
+                val freshCookie = ensureFreshQQCookie()
+                val list = qq.fetchUserPlaylists(freshCookie)
                 if (list.isNotEmpty()) store.saveCachedPlaylists(MusicSource.QQ, list)
                 list
             } else emptyList()
@@ -206,7 +207,11 @@ class MusicRepository(private val store: SonoraStore) {
     }
 
     suspend fun fetchPlaylistTracks(playlist: Playlist): List<Track> {
-        val cookie = store.getAccount(playlist.source).cookie
+        val cookie = if (playlist.source == MusicSource.QQ) {
+            ensureFreshQQCookie()
+        } else {
+            store.getAccount(playlist.source).cookie
+        }
         return when (playlist.source) {
             MusicSource.NETEASE -> netease.fetchPlaylistTracks(playlist.id, cookie)
             MusicSource.QQ -> qq.fetchPlaylistTracks(playlist.id, cookie)
@@ -261,7 +266,7 @@ class MusicRepository(private val store: SonoraStore) {
         return runCatching {
             when (src) {
                 MusicSource.NETEASE -> netease.fetchDailyRecommend(acc.cookie)
-                MusicSource.QQ -> qq.fetchDailyRecommend(acc.cookie)
+                MusicSource.QQ -> qq.fetchDailyRecommend(ensureFreshQQCookie())
                 MusicSource.KUGOU -> kugou.fetchDailyRecommend(acc.userId, acc.cookie)
                 MusicSource.KUWO -> kuwo.fetchDailyRecommend(acc.userId, acc.cookie)
             }
@@ -275,7 +280,7 @@ class MusicRepository(private val store: SonoraStore) {
         return runCatching {
             when (src) {
                 MusicSource.NETEASE -> netease.fetchPersonalFm(acc.cookie)
-                MusicSource.QQ -> qq.fetchPersonalFm(acc.cookie)
+                MusicSource.QQ -> qq.fetchPersonalFm(ensureFreshQQCookie())
                 MusicSource.KUGOU -> kugou.fetchPersonalFm(acc.userId, acc.cookie)
                 MusicSource.KUWO -> kuwo.fetchDailyRecommend(acc.userId, acc.cookie).shuffled()
             }
@@ -414,16 +419,40 @@ class MusicRepository(private val store: SonoraStore) {
         interleaveAll(*jobs.map { it.await() }.toTypedArray())
     }
 
+    /** 检查并在必要时无感刷新 QQ 音乐 musickey，刷新成功后立即加密落盘；若并发协程刚完成刷新则重读最新存储凭据。 */
+    private suspend fun ensureFreshQQCookie(forceRefresh: Boolean = false): String {
+        val acc = store.getAccount(MusicSource.QQ)
+        if (!acc.loggedIn || acc.cookie.isBlank()) return acc.cookie
+        if ((forceRefresh || qq.isCookieNearExpiry(acc.cookie)) && qq.hasRefreshCredentials(acc.cookie)) {
+            val refreshed = qq.refreshCookie(acc.cookie, force = forceRefresh)
+            if (!refreshed.isNullOrBlank() && refreshed != acc.cookie) {
+                store.saveAccount(acc.copy(cookie = refreshed, lastSyncTime = System.currentTimeMillis()))
+                Log.i("SonoraSource", "QQ musickey auto-refreshed force=$forceRefresh")
+                return refreshed
+            }
+            return store.getAccount(MusicSource.QQ).cookie.ifBlank { acc.cookie }
+        }
+        return acc.cookie
+    }
+
     private suspend fun resolveDirectForTrack(track: Track, quality: com.sonora.car.model.QualityPref): String? {
+        if (track.source == MusicSource.QQ) {
+            val mid = track.mid.ifBlank { track.id }
+            val freshCookie = ensureFreshQQCookie()
+            val first = qq.resolveSongUrlWithDetail(mid, track.mediaMid, quality, freshCookie)
+            if (!first.url.isNullOrBlank()) return first.url
+            if (first.authRejected && qq.hasRefreshCredentials(freshCookie)) {
+                val refreshed = ensureFreshQQCookie(forceRefresh = true)
+                if (refreshed.isNotBlank() && refreshed != freshCookie) {
+                    return qq.resolveSongUrlWithDetail(mid, track.mediaMid, quality, refreshed).url
+                }
+            }
+            return null
+        }
         val cookie = store.getAccount(track.source).cookie
         return when (track.source) {
             MusicSource.NETEASE -> netease.resolveSongUrl(track.id, quality, cookie)
-            MusicSource.QQ -> qq.resolveSongUrl(
-                track.mid.ifBlank { track.id },
-                track.mediaMid,
-                quality,
-                cookie
-            )
+            MusicSource.QQ -> null
             MusicSource.KUGOU -> kugou.resolveSongUrl(
                 track.id,
                 track.mid,
@@ -496,16 +525,19 @@ class MusicRepository(private val store: SonoraStore) {
     /**
      * 按用户设置的音源策略解析可播音频流：
      * - [SourceRoutingMode.ONLY_ACTIVE]：严格限定只使用 `activeSource`（不跨源兜底）；
-     * - [SourceRoutingMode.PRIORITY_FALLBACK]：严格按 `sourcePriority` 高→低依次尝试，
-     *   高优先级优先播放，失败时按优先级降级兜底。
+     * - [SourceRoutingMode.PRIORITY_FALLBACK]：优先直连该曲所属原平台（如 QQ 歌单内点歌先直连 QQ），
+     *   原平台不可播时再按 `sourcePriority` 高→低依次跨源降级兜底。
      */
     suspend fun resolvePlayableStream(track: Track): ResolvedStream? {
         val prefs = store.getUserPrefs()
-        val order = prefs.effectiveSources()
-        if (track.streamUrl.startsWith("http") &&
-            (prefs.sourceMode == SourceRoutingMode.PRIORITY_FALLBACK && order.firstOrNull() == track.source ||
-                prefs.sourceMode == SourceRoutingMode.ONLY_ACTIVE && prefs.activeSource == track.source)
-        ) {
+        val order = when (prefs.sourceMode) {
+            SourceRoutingMode.ONLY_ACTIVE -> listOf(prefs.activeSource)
+            SourceRoutingMode.PRIORITY_FALLBACK -> {
+                val base = prefs.normalizedPriority()
+                listOf(track.source) + base.filter { it != track.source }
+            }
+        }
+        if (track.streamUrl.startsWith("http") && order.firstOrNull() == track.source) {
             return ResolvedStream(track.streamUrl, track.source, track)
         }
 
@@ -584,7 +616,7 @@ class MusicRepository(private val store: SonoraStore) {
                     netease.fetchLikeIds(acc.userId, acc.cookie)
                 }.getOrNull()
                 MusicSource.QQ -> runCatching {
-                    qq.fetchLikedTrackKeys(acc.cookie)
+                    qq.fetchLikedTrackKeys(ensureFreshQQCookie())
                 }.getOrNull()
                 MusicSource.KUGOU -> runCatching {
                     kugou.fetchLikedTrackKeys(acc.userId, acc.cookie)?.let { (listId, keys) ->
@@ -643,7 +675,7 @@ class MusicRepository(private val store: SonoraStore) {
         if (acc.loggedIn) {
             val cloudOk = when (track.source) {
                 MusicSource.NETEASE -> netease.likeTrack(track.id, like, acc.cookie)
-                MusicSource.QQ -> qq.likeTrack(track, like, acc.cookie)
+                MusicSource.QQ -> qq.likeTrack(track, like, ensureFreshQQCookie())
                 MusicSource.KUGOU -> kugou.likeTrack(track, like, acc.userId, acc.cookie, kugouLikedListId)
                 MusicSource.KUWO -> kuwo.likeTrack(track, like, acc.userId, acc.cookie, kuwoLikedPlaylistId)
             }
